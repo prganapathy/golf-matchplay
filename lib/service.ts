@@ -1,0 +1,404 @@
+import { randomInt, randomUUID } from 'node:crypto';
+import { q, one, tx, type Db } from './db';
+import { fail } from './errors';
+import * as E from './engine';
+import { loadBoard, scoreMatch, isDone, playingHcpFor, type Match, type Player, type Tournament, type Tee } from './data';
+import { hashPassword, newPin, type Actor } from './auth';
+
+export async function audit(
+  db: Db, tournamentId: number, actor: Actor, action: string,
+  extra: { matchId?: number; hole?: number; old?: string; new?: string; note?: string } = {},
+) {
+  await q(
+    `insert into audit_log (tournament_id, match_id, actor_role, actor_name, action, hole, old_value, new_value, note)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [tournamentId, extra.matchId ?? null, actor.role, actor.name, action, extra.hole ?? null, extra.old ?? null, extra.new ?? null, extra.note ?? ''],
+    db,
+  );
+}
+
+/** Serialises all changes within one tournament. */
+async function locked<T>(tournamentId: number, fn: (db: Db) => Promise<T>) {
+  return tx(async (db) => {
+    await q('select id from tournaments where id=$1 for update', [tournamentId], db);
+    return fn(db);
+  });
+}
+
+async function findMatch(matchId: number) {
+  const row = await one<{ tournament_id: number }>('select tournament_id from matches where id=$1', [matchId]);
+  if (!row) fail('Match not found.');
+  return row.tournament_id;
+}
+
+// ---------- players ----------
+
+export function teeProblems(t: Tournament, p: Pick<Player, 'dob' | 'handicap_index' | 'gender'>, tee: Tee): string[] {
+  const out: string[] = [];
+  if (tee.minAge != null || tee.maxAge != null) {
+    if (!p.dob) out.push('date of birth is missing');
+    else {
+      const age =
+        Number(t.start_date.slice(0, 4)) - Number(p.dob.slice(0, 4)) - (t.start_date.slice(5) < p.dob.slice(5) ? 1 : 0);
+      if (tee.minAge != null && age < tee.minAge) out.push(`age ${age} is under ${tee.minAge}`);
+      if (tee.maxAge != null && age > tee.maxAge) out.push(`age ${age} is over ${tee.maxAge}`);
+    }
+  }
+  if (tee.minHcp != null || tee.maxHcp != null) {
+    if (p.handicap_index == null) out.push('handicap index is missing');
+    else {
+      if (tee.minHcp != null && p.handicap_index < tee.minHcp) out.push(`index is under ${tee.minHcp}`);
+      if (tee.maxHcp != null && p.handicap_index > tee.maxHcp) out.push(`index is over ${tee.maxHcp}`);
+    }
+  }
+  if (tee.gender && p.gender.toUpperCase() !== tee.gender.toUpperCase()) out.push(`tee is for gender ${tee.gender}`);
+  return out;
+}
+
+export function checkIndex(t: Tournament, index: number | null) {
+  if (index == null) return;
+  if (!Number.isFinite(index) || index < -10 || index > 54) fail('Handicap index must be between -10 and 54.');
+  const { hcpMin, hcpMax } = t.settings;
+  if ((hcpMin != null && index < hcpMin) || (hcpMax != null && index > hcpMax))
+    fail(`Handicap index ${index} is outside this tournament's cut-off.`);
+}
+
+/** Lines of: Name, Handicap, Gender, Date of birth, Password. Only the name is required. */
+export async function importPlayers(t: Tournament, text: string) {
+  const created: { name: string; password: string }[] = [];
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 300) fail('Import at most 300 players at a time.');
+  const rows: { name: string; index: number | null; gender: string; dob: string | null; password: string }[] = [];
+  for (const [i, line] of lines.entries()) {
+    const [name, hcp = '', gender = '', dob = '', pass = ''] = line.split(/[,\t]/).map((s) => s.trim());
+    if (i === 0 && name.toLowerCase() === 'name') continue;
+    const index = hcp === '' ? null : Number(hcp);
+    if (!name) fail(`Line ${i + 1}: the name is missing.`);
+    if (index != null && Number.isNaN(index)) fail(`Line ${i + 1}: "${hcp}" is not a handicap.`);
+    if (dob && !/^\d{4}-\d{2}-\d{2}$/.test(dob)) fail(`Line ${i + 1}: write the date of birth as YYYY-MM-DD.`);
+    checkIndex(t, index);
+    if (pass && pass.length < 4) fail(`Line ${i + 1}: password needs at least 4 characters.`);
+    rows.push({ name, index, gender, dob: dob || null, password: pass || newPin() });
+  }
+  await locked(t.id, async (db) => {
+    for (const r of rows) {
+      const res = await q(
+        `insert into players (tournament_id, name, password_hash, handicap_index, gender, dob, tee_id)
+         values ($1,$2,$3,$4,$5,$6,$7) on conflict (tournament_id, name) do nothing returning id`,
+        [t.id, r.name, await hashPassword(r.password), r.index, r.gender, r.dob, t.course.tees[0]?.id ?? null],
+        db,
+      );
+      if (res.length) created.push({ name: r.name, password: r.password });
+    }
+  });
+  return { created, skipped: rows.length - created.length };
+}
+
+// ---------- pods and fixtures ----------
+
+export async function autoDraw(tournamentId: number, count: number, seeded: boolean) {
+  await locked(tournamentId, async (db) => {
+    const b = await loadBoard(tournamentId, db);
+    if (b.matches.some((m) => m.status !== 'open' || m.scheduled_at))
+      fail('Matches are already scheduled or scored. Move players individually instead.');
+    if (b.t.status === 'knockout' || b.t.status === 'completed') fail('The knockout draw is locked.');
+    const field = b.players.filter((p) => p.check_in !== 'withdrawn' && p.check_in !== 'no_show');
+    if (!(count >= 1) || field.length < count * 2) fail('Each pod needs at least two players.');
+    const order = [...field];
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    if (seeded) order.sort((a, z) => (a.handicap_index ?? 99) - (z.handicap_index ?? 99));
+    await q('delete from matches where tournament_id=$1', [tournamentId], db);
+    await q('update players set pod_id=null where tournament_id=$1', [tournamentId], db);
+    await q('delete from pods where tournament_id=$1', [tournamentId], db);
+    const podIds: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const name = count <= 26 ? `Pod ${String.fromCharCode(65 + i)}` : `Pod ${i + 1}`;
+      podIds.push((await one('insert into pods (tournament_id, name) values ($1,$2) returning id', [tournamentId, name], db))!.id);
+    }
+    for (const [i, p] of order.entries()) {
+      const lap = Math.floor(i / count);
+      const slot = lap % 2 ? count - 1 - (i % count) : i % count; // snake draw
+      await q('update players set pod_id=$1 where id=$2', [podIds[slot], p.id], db);
+    }
+    await q(`update tournaments set status='setup', draw=null where id=$1`, [tournamentId], db);
+  });
+}
+
+/** Adds missing round-robin matches and removes unplayed ones that no longer fit the pods. */
+export async function makeFixtures(tournamentId: number) {
+  return locked(tournamentId, async (db) => {
+    const b = await loadBoard(tournamentId, db);
+    if (b.t.status === 'knockout' || b.t.status === 'completed') fail('The knockout draw is locked.');
+    if (!b.pods.length) fail('Create pods first.');
+    const key = (pod: number | null, a: number | null, z: number | null) => `${pod}:${Math.min(a!, z!)}-${Math.max(a!, z!)}`;
+    const existing = new Map<string, Match[]>();
+    for (const m of b.matches.filter((x) => x.stage === 'pod')) {
+      const k = key(m.pod_id, m.p1_id, m.p2_id);
+      existing.set(k, [...(existing.get(k) ?? []), m]);
+    }
+    let added = 0;
+    for (const pod of b.pods) {
+      const ids = b.players.filter((p) => p.pod_id === pod.id).map((p) => p.id);
+      if (ids.length < 2) fail(`${pod.name} needs at least two players.`);
+      if (ids.length <= b.t.settings.advance) fail(`${pod.name} has no one to eliminate: add players or lower the advancement rule.`);
+      for (const f of E.roundRobin(ids, b.t.settings.legs)) {
+        if (existing.get(key(pod.id, f.p1, f.p2))?.shift()) continue;
+        await q(
+          `insert into matches (tournament_id, stage, pod_id, round, p1_id, p2_id) values ($1,'pod',$2,$3,$4,$5)`,
+          [tournamentId, pod.id, f.round, f.p1, f.p2], db,
+        );
+        added++;
+      }
+    }
+    const orphans = [...existing.values()].flat();
+    if (orphans.some((m) => m.status !== 'open'))
+      fail('This change would delete a match that already has scores. Move the player back, or clear that match first.');
+    for (const m of orphans) await q('delete from matches where id=$1', [m.id], db);
+    await q(`update tournaments set status='pods' where id=$1`, [tournamentId], db);
+    return { added, removed: orphans.length };
+  });
+}
+
+// ---------- scoring ----------
+
+export function mayScore(t: Tournament, m: Match, actor: Actor): boolean {
+  if (actor.role !== 'player') return actor.canEditScores;
+  if (m.status === 'submitted' || m.status === 'verified') return false;
+  if (actor.id !== m.p1_id && actor.id !== m.p2_id) return false;
+  return t.settings.collaborative || !m.primary_scorer_id || m.primary_scorer_id === actor.id;
+}
+
+export type HoleInput = { seq: number; p1: number | null; p2: number | null; conceded: E.Side | null };
+
+export async function saveHole(matchId: number, actor: Actor, input: HoleInput, note = '') {
+  const tid = await findMatch(matchId);
+  const { seq, p1, p2, conceded } = input;
+  for (const v of [p1, p2]) if (v != null && !(Number.isInteger(v) && v >= 1 && v <= 30)) fail('Scores must be from 1 to 30.');
+  if (conceded && !['p1', 'p2', 'halve'].includes(conceded)) fail('Unknown hole result.');
+  return locked(tid, async (db) => {
+    const b = await loadBoard(tid, db);
+    const m = b.matches.find((x) => x.id === matchId)!;
+    if (b.t.status === 'completed' && actor.role !== 'admin') fail('The tournament is closed.');
+    if (!m.p1_id || !m.p2_id) fail('Both players are not known yet.');
+    if (!mayScore(b.t, m, actor)) fail('You cannot edit this card.');
+    const total = b.t.course.holes.length;
+    const max = m.stage === 'ko' ? total + 18 : total;
+    if (!Number.isInteger(seq) || seq < 1 || seq > max) fail('No such hole.');
+
+    const before = m.holes.find((h) => h.seq === seq);
+    const show = (h?: { p1: number | null; p2: number | null; conceded: string | null }) =>
+      !h ? '' : h.conceded ? `hole to ${h.conceded}` : `${h.p1 ?? '-'} / ${h.p2 ?? '-'}`;
+    if (p1 == null && p2 == null && !conceded) {
+      await q('delete from match_holes where match_id=$1 and seq=$2', [matchId, seq], db);
+    } else {
+      await q(
+        `insert into match_holes (match_id, seq, p1, p2, conceded, updated_by) values ($1,$2,$3,$4,$5,$6)
+         on conflict (match_id, seq) do update set p1=$3, p2=$4, conceded=$5, updated_by=$6, updated_at=now()`,
+        [matchId, seq, p1, p2, conceded, actor.name], db,
+      );
+    }
+    const strokes = m.strokes ?? { p1: playingHcpFor(b.t, b.byId.get(m.p1_id)!), p2: playingHcpFor(b.t, b.byId.get(m.p2_id)!) };
+    await q(
+      `update matches set strokes=$2, updated_by=$3, updated_at=now(),
+         status = case when status='open' then 'in_progress' else status end where id=$1`,
+      [matchId, JSON.stringify(strokes), actor.name], db,
+    );
+    await q(`update players set check_in='on_course' where id in ($1,$2) and check_in in ('not_checked_in','checked_in')
+             and checked_in_at is not null`, [m.p1_id, m.p2_id], db);
+    if (actor.role !== 'player')
+      await audit(db, tid, actor, 'score_edit', { matchId, hole: seq, old: show(before), new: show(input), note });
+
+    // A correction to a finished match must still give a finished match.
+    if (isDone(m)) {
+      const fresh = (await loadBoard(tid, db)).matches.find((x) => x.id === matchId)!;
+      const { state } = scoreMatch(b.t, fresh, b.byId.get(m.p1_id), b.byId.get(m.p2_id));
+      if (!state.decided) fail('That change would leave a finished match undecided. Reopen the match first.');
+      const winner = state.winner === 'p1' ? m.p1_id : state.winner === 'p2' ? m.p2_id : null;
+      await setResult(db, b.t, fresh, winner, state.text, 'played', 'submitted');
+    }
+  });
+}
+
+/** Records a result and carries the winner (and third-place loser) forward. */
+async function setResult(
+  db: Db, t: Tournament, m: Match, winnerId: number | null, text: string, type: string, status: Match['status'],
+) {
+  await q('update matches set winner_id=$2, result_text=$3, result_type=$4, status=$5 where id=$1', [m.id, winnerId, text, type, status], db);
+  if (m.stage === 'ko') await propagate(db, t);
+}
+
+async function propagate(db: Db, t: Tournament) {
+  const all = await q<Match>(`select * from matches where tournament_id=$1 and stage='ko' order by round, slot`, [t.id], db);
+  const rounds = Math.max(...all.filter((m) => !m.is_third_place).map((m) => m.round));
+  const at = (round: number, slot: number, third = false) =>
+    all.find((m) => m.round === round && m.slot === slot && m.is_third_place === third);
+  const put = async (target: Match | undefined, side: 'p1_id' | 'p2_id', id: number | null) => {
+    if (!target || target[side] === id) return;
+    if (target.status !== 'open') fail('The next knockout match has already started, so this winner cannot change. Clear that match first.');
+    target[side] = id;
+    await q(`update matches set ${side}=$2, strokes=null, primary_scorer_id=null where id=$1`, [target.id, id], db);
+  };
+  for (const m of all.filter((x) => !x.is_third_place)) {
+    const done = isDone(m);
+    const bye = m.round === 1 && (!m.p1_id || !m.p2_id);
+    const winner = bye ? (m.p1_id ?? m.p2_id) : done ? m.winner_id : null;
+    if (m.round < rounds) {
+      await put(at(m.round + 1, Math.floor(m.slot / 2)), m.slot % 2 ? 'p2_id' : 'p1_id', winner);
+    } else {
+      await q('update tournaments set champion_id=$2 where id=$1', [t.id, winner], db);
+    }
+    if (m.round === rounds - 1) {
+      const loser = done ? (m.winner_id === m.p1_id ? m.p2_id : m.p1_id) : null;
+      await put(at(rounds, 1, true), m.slot % 2 ? 'p2_id' : 'p1_id', loser);
+    }
+  }
+}
+
+export async function submitMatch(matchId: number, actor: Actor) {
+  const tid = await findMatch(matchId);
+  await locked(tid, async (db) => {
+    const b = await loadBoard(tid, db);
+    const m = b.matches.find((x) => x.id === matchId)!;
+    if (!mayScore(b.t, m, actor) || isDone(m)) fail('This card cannot be submitted.');
+    const { state } = b.views.get(m.id)!;
+    if (!state.decided) fail('The match is not decided yet.');
+    const winner = state.winner === 'p1' ? m.p1_id : state.winner === 'p2' ? m.p2_id : null;
+    await setResult(db, b.t, m, winner, state.text, 'played', 'submitted');
+    await audit(db, tid, actor, 'submit', { matchId, new: state.text });
+  });
+}
+
+export async function staffMatchAction(matchId: number, actor: Actor, action: string, arg = '', note = '') {
+  if (actor.role === 'player') fail('Not allowed.');
+  const tid = await findMatch(matchId);
+  await locked(tid, async (db) => {
+    const b = await loadBoard(tid, db);
+    const m = b.matches.find((x) => x.id === matchId)!;
+    if (b.t.status === 'completed' && actor.role !== 'admin') fail('The tournament is closed.');
+    const needsEdit = () => actor.canEditScores || fail('Your account cannot edit or verify scores.');
+    if (action === 'card') {
+      await q('update matches set card_received_at=now(), card_received_by=$2 where id=$1', [matchId, actor.name], db);
+    } else if (action === 'verify') {
+      needsEdit();
+      if (m.status !== 'submitted') fail('Only a submitted match can be verified.');
+      await q(`update matches set status='verified' where id=$1`, [matchId], db);
+    } else if (action === 'reopen') {
+      needsEdit();
+      if (!isDone(m)) fail('This match is not finished.');
+      await setResult(db, b.t, m, null, '', 'played', m.holes.length ? 'in_progress' : 'open');
+    } else if (action === 'clear') {
+      if (actor.role !== 'admin') fail('Only the Super Admin can clear a card.');
+      await q('delete from match_holes where match_id=$1', [matchId], db);
+      await q('update matches set strokes=null, card_received_at=null, card_received_by=null where id=$1', [matchId], db);
+      await setResult(db, b.t, m, null, '', 'played', 'open');
+    } else if (action === 'walkover' || action === 'forfeit' || action === 'concession') {
+      needsEdit();
+      const winner = Number(arg);
+      if (!m.p1_id || !m.p2_id || (winner !== m.p1_id && winner !== m.p2_id)) fail('Choose the winner.');
+      const label = { walkover: 'Walkover', forfeit: 'Forfeit', concession: 'Conceded' }[action];
+      await setResult(db, b.t, m, winner, label, action, 'submitted');
+    } else fail('Unknown action.');
+    await audit(db, tid, actor, action, { matchId, new: arg, note });
+  });
+}
+
+export async function scheduleMatch(matchId: number, actor: Actor, when: string, startHole: number) {
+  const tid = await findMatch(matchId);
+  await locked(tid, async (db) => {
+    const b = await loadBoard(tid, db);
+    const m = b.matches.find((x) => x.id === matchId)!;
+    const mine = actor.role === 'player' && (actor.id === m.p1_id || actor.id === m.p2_id);
+    if (actor.role === 'player' ? !mine : !actor.canAllocate) fail('You cannot schedule this match.');
+    if (isDone(m)) fail('This match is already finished.');
+    if (when && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(when)) fail('Choose a date and time.');
+    if (actor.role === 'player' && when) {
+      const key = m.stage === 'pod' ? 'Pod stage' : m.is_third_place ? 'Third place' : E.roundName(m.round, b.rounds);
+      const w = b.t.stage_windows[key];
+      const day = when.slice(0, 10);
+      if (w && (day < w.start || day > w.end)) fail(`Pick a date from ${w.start} to ${w.end}.`);
+    }
+    const total = b.t.course.holes.length;
+    const hole = m.status === 'open' && startHole >= 1 && startHole <= total ? startHole : m.start_hole;
+    await q('update matches set scheduled_at=$2, start_hole=$3 where id=$1', [matchId, when || null, hole], db);
+    await audit(db, tid, actor, 'schedule', { matchId, old: m.scheduled_at ?? '', new: when });
+  });
+}
+
+// ---------- knockout ----------
+
+export async function qualifiers(tournamentId: number, db?: Db) {
+  const b = await loadBoard(tournamentId, db);
+  const blockers: string[] = [];
+  const out: E.Qualifier[] = [];
+  b.tables.forEach((table, i) => {
+    const n = b.t.settings.advance;
+    if (!table.complete) blockers.push(`${table.pod.name} still has unfinished matches.`);
+    else if (table.rows.some((r) => r.tied && r.rank <= n && r.rank + table.rows.filter((x) => x.rank === r.rank).length - 1 > n))
+      blockers.push(`${table.pod.name} has a tie across the qualification line. Set the playoff order.`);
+    else if (table.rows.some((r) => r.tied && r.rank <= n))
+      blockers.push(`${table.pod.name} has tied qualifiers. Set the playoff order to fix their seeding.`);
+    for (const [pos, r] of table.rows.slice(0, n).entries())
+      out.push({ id: r.id, pod: i, position: pos + 1, ppm: r.points / (r.played || 1), mpm: r.margin / (r.played || 1) });
+  });
+  const unverified = b.matches.filter((m) => m.stage === 'pod' && m.status === 'submitted').length;
+  return { board: b, list: E.seedOrder(out), blockers, unverified };
+}
+
+export async function draftDraw(tournamentId: number) {
+  const { list, blockers, board } = await qualifiers(tournamentId);
+  if (board.t.status !== 'pods') fail('The draw can only be made after pod fixtures exist and before it is locked.');
+  if (blockers.length) fail(blockers[0]);
+  if (list.length < 2) fail('At least two qualifiers are needed.');
+  const seeds = E.separatePods(list.map((x) => x.id), new Map(list.map((x) => [x.id, x.pod])));
+  await q('update tournaments set draw=$2 where id=$1', [tournamentId, JSON.stringify(seeds)]);
+}
+
+export async function lockDraw(tournamentId: number, actor: Actor, confirmUnverified: boolean) {
+  await locked(tournamentId, async (db) => {
+    const { board, list, blockers, unverified } = await qualifiers(tournamentId, db);
+    const seeds = board.t.draw;
+    if (board.t.status !== 'pods' || !seeds) fail('Create a draft draw first.');
+    if (blockers.length) fail(blockers[0]);
+    if (seeds.length !== list.length || !list.every((x) => seeds.includes(x.id)))
+      fail('Pod results have changed since the draft. Create the draft again.');
+    if (unverified && !confirmUnverified) fail(`${unverified} pod results are not verified. Tick the box to lock anyway.`);
+    const pairs = E.firstRound(seeds);
+    const rounds = Math.log2(pairs.length * 2);
+    for (let r = 1; r <= rounds; r++) {
+      const count = 2 ** (rounds - r);
+      for (let s = 0; s < count; s++) {
+        const [a, z] = r === 1 ? pairs[s] : [null, null];
+        await q(
+          `insert into matches (tournament_id, stage, round, slot, p1_id, p2_id) values ($1,'ko',$2,$3,$4,$5)`,
+          [tournamentId, r, s, a, z], db,
+        );
+      }
+    }
+    if (board.t.settings.thirdPlace && seeds.length >= 4)
+      await q(
+        `insert into matches (tournament_id, stage, round, slot, is_third_place) values ($1,'ko',$2,1,true)`,
+        [tournamentId, rounds], db,
+      );
+    await q(`update tournaments set status='knockout' where id=$1`, [tournamentId], db);
+    await propagate(db, board.t);
+    await audit(db, tournamentId, actor, 'lock_draw', { new: seeds.join(',') });
+  });
+}
+
+export async function closeTournament(tournamentId: number, actor: Actor, confirmUnverified: boolean) {
+  await locked(tournamentId, async (db) => {
+    const b = await loadBoard(tournamentId, db);
+    if (b.t.status !== 'knockout' || !b.t.champion_id) fail('The final has not been decided.');
+    const ko = b.matches.filter((m) => m.stage === 'ko' && m.p1_id && m.p2_id);
+    if (ko.some((m) => !isDone(m))) fail('A knockout match is still open.');
+    if (ko.some((m) => m.status !== 'verified') && !confirmUnverified)
+      fail('Some knockout results are not verified. Tick the box to close anyway.');
+    await q(`update tournaments set status='completed' where id=$1`, [tournamentId], db);
+    await audit(db, tournamentId, actor, 'close');
+  });
+}
+
+export const newTeeId = () => randomUUID().slice(0, 8);

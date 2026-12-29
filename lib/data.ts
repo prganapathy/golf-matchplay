@@ -1,0 +1,190 @@
+import { notFound } from 'next/navigation';
+import { q, one, type Db } from './db';
+import * as E from './engine';
+
+export type Tee = {
+  id: string;
+  name: string;
+  color: string;
+  rating: number;
+  slope: number;
+  minAge: number | null;
+  maxAge: number | null;
+  minHcp: number | null;
+  maxHcp: number | null;
+  gender: string;
+};
+export type Course = { name: string; location: string; holes: E.Hole[]; tees: Tee[] };
+export type Settings = {
+  net: boolean;
+  allowance: number;
+  hcpMin: number | null;
+  hcpMax: number | null;
+  points: E.Points;
+  advance: number;
+  legs: number;
+  thirdPlace: boolean;
+  collaborative: boolean;
+};
+export type Tournament = {
+  id: number;
+  slug: string;
+  name: string;
+  start_date: string;
+  timezone: string;
+  course: Course;
+  settings: Settings;
+  stage_windows: Record<string, { start: string; end: string }>;
+  draw: number[] | null;
+  status: 'setup' | 'pods' | 'knockout' | 'completed' | 'archived';
+  champion_id: number | null;
+};
+export type Player = {
+  id: number;
+  tournament_id: number;
+  name: string;
+  handicap_index: number | null;
+  hcp_verified: boolean;
+  hcp_note: string;
+  gender: string;
+  dob: string | null;
+  contact: string;
+  tee_id: string | null;
+  tee_override_note: string;
+  pod_id: number | null;
+  check_in: string;
+  checked_in_at: Date | null;
+  checked_in_by: string | null;
+};
+export type Pod = { id: number; name: string; tiebreak_order: number[] };
+export type HoleRow = {
+  match_id: number;
+  seq: number;
+  p1: number | null;
+  p2: number | null;
+  conceded: E.Side | null;
+  updated_by: string;
+  updated_at: Date;
+};
+export type Match = {
+  id: number;
+  tournament_id: number;
+  stage: 'pod' | 'ko';
+  pod_id: number | null;
+  round: number;
+  slot: number;
+  is_third_place: boolean;
+  p1_id: number | null;
+  p2_id: number | null;
+  scheduled_at: string | null;
+  start_hole: number;
+  primary_scorer_id: number | null;
+  status: 'open' | 'in_progress' | 'submitted' | 'verified';
+  result_type: string;
+  winner_id: number | null;
+  result_text: string;
+  strokes: { p1: number; p2: number } | null;
+  card_received_at: Date | null;
+  card_received_by: string | null;
+  updated_by: string | null;
+  updated_at: Date | null;
+  holes: HoleRow[];
+};
+
+export const isDone = (m: Match) => m.status === 'submitted' || m.status === 'verified';
+
+export function playingHcpFor(t: Tournament, p: Player): number {
+  const tee = t.course.tees.find((x) => x.id === p.tee_id) ?? t.course.tees[0];
+  if (!t.settings.net || p.handicap_index == null || !tee) return 0;
+  const par = t.course.holes.reduce((s, h) => s + h.par, 0);
+  const ch = E.courseHandicap(p.handicap_index, tee.slope, tee.rating, par, t.course.holes.length);
+  return E.playingHandicap(ch, t.settings.allowance);
+}
+
+/** Stroke allocation and running state for one match. */
+export function scoreMatch(t: Tournament, m: Match, p1?: Player, p2?: Player) {
+  const total = t.course.holes.length;
+  const ph = m.strokes ?? { p1: p1 ? playingHcpFor(t, p1) : 0, p2: p2 ? playingHcpFor(t, p2) : 0 };
+  const diff = Math.abs(ph.p1 - ph.p2);
+  const alloc = E.strokesByHole(diff, t.course.holes);
+  const bySeq = new Map(m.holes.map((h) => [h.seq, h]));
+  const extras = m.stage === 'ko' ? Math.max(1, ...m.holes.map((h) => h.seq - total + 1)) : 0;
+  const rows = Array.from({ length: total + extras }, (_, i) => {
+    const seq = i + 1;
+    const hole = t.course.holes.find((h) => h.n === E.holeAt(seq, total, m.start_hole))!;
+    const s1 = ph.p1 > ph.p2 ? alloc[hole.n] : 0;
+    const s2 = ph.p2 > ph.p1 ? alloc[hole.n] : 0;
+    const entry = bySeq.get(seq);
+    return { seq, hole, s1, s2, entry, result: E.holeResult(entry, s1, s2) };
+  });
+  const state = E.matchState(rows.map((r) => r.result), total, m.stage === 'ko');
+  return { ph, rows, state, total };
+}
+
+export function localToday(timezone: string) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(new Date());
+}
+
+export function windowKey(t: Tournament, m: Match, rounds: number) {
+  if (m.stage === 'pod') return 'Pod stage';
+  return m.is_third_place ? 'Third place' : E.roundName(m.round, rounds);
+}
+
+export type Board = Awaited<ReturnType<typeof loadBoard>>;
+
+export async function loadBoard(tournamentId: number, db?: Db) {
+  const t = await one<Tournament>('select * from tournaments where id=$1', [tournamentId], db);
+  if (!t) notFound();
+  const players = await q<Player>('select * from players where tournament_id=$1 order by name', [t.id], db);
+  const pods = await q<Pod>('select * from pods where tournament_id=$1 order by name', [t.id], db);
+  const matches = await q<Match>(
+    'select * from matches where tournament_id=$1 order by stage desc, round, is_third_place, slot, pod_id, id',
+    [t.id],
+    db,
+  );
+  const holes = await q<HoleRow>(
+    'select h.* from match_holes h join matches m on m.id=h.match_id where m.tournament_id=$1 order by seq',
+    [t.id],
+    db,
+  );
+  for (const m of matches) m.holes = holes.filter((h) => h.match_id === m.id);
+  const byId = new Map(players.map((p) => [p.id, p]));
+  const rounds = Math.max(0, ...matches.filter((m) => m.stage === 'ko' && !m.is_third_place).map((m) => m.round));
+  const today = localToday(t.timezone);
+
+  const view = (m: Match) => {
+    const score = scoreMatch(t, m, byId.get(m.p1_id!), byId.get(m.p2_id!));
+    const end = t.stage_windows[windowKey(t, m, rounds)]?.end;
+    const overdue = !isDone(m) && !!end && today > end && !!m.p1_id && !!m.p2_id;
+    const label =
+      m.status === 'verified' ? 'Verified'
+      : m.status === 'submitted' ? (m.card_received_at ? 'Card received' : 'Submitted')
+      : m.status === 'in_progress' ? 'In progress'
+      : m.scheduled_at ? 'Scheduled'
+      : 'Unscheduled';
+    return { ...score, overdue, label, deadline: end ?? null };
+  };
+  const views = new Map(matches.map((m) => [m.id, view(m)]));
+
+  const tables = pods.map((pod) => {
+    const members = players.filter((p) => p.pod_id === pod.id);
+    const podMatches = matches.filter((m) => m.pod_id === pod.id);
+    const results: E.PodResult[] = podMatches.filter(isDone).map((m) => {
+      const v = views.get(m.id)!;
+      return {
+        p1: m.p1_id!,
+        p2: m.p2_id!,
+        winner: m.winner_id,
+        holes:
+          m.result_type === 'played'
+            ? v.rows.slice(0, v.state.thru).map((r) => (r.result === 'p1' ? 1 : r.result === 'p2' ? -1 : 0))
+            : [],
+      };
+    });
+    const rows = E.standings(members.map((p) => p.id), results, t.settings.points, t.course.holes.length, pod.tiebreak_order);
+    const complete = podMatches.length > 0 && podMatches.every(isDone);
+    return { pod, rows, complete, matches: podMatches };
+  });
+
+  return { t, players, pods, matches, byId, views, tables, rounds, today };
+}
