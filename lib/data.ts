@@ -1,20 +1,11 @@
 import { notFound } from 'next/navigation';
 import { q, one, type Db } from './db';
 import * as E from './engine';
+import { eligibleTees, type Tee } from './tees';
 
-export type Tee = {
-  id: string;
-  name: string;
-  color: string;
-  rating: number;
-  slope: number;
-  minAge: number | null;
-  maxAge: number | null;
-  minHcp: number | null;
-  maxHcp: number | null;
-  gender: string;
-};
-export type Course = { name: string; location: string; holes: E.Hole[]; tees: Tee[] };
+export type { Tee };
+
+export type Course = { id?: number; name: string; location: string; holes: E.Hole[]; tees: Tee[] };
 export type Settings = {
   net: boolean;
   allowance: number;
@@ -51,6 +42,7 @@ export type Player = {
   contact: string;
   tee_id: string | null;
   tee_override_note: string;
+  tee_locked_at: Date | null;
   pod_id: number | null;
   check_in: string;
   checked_in_at: Date | null;
@@ -93,8 +85,14 @@ export type Match = {
 
 export const isDone = (m: Match) => m.status === 'submitted' || m.status === 'verified';
 
+/** The confirmed tee, or else the default: the lowest rating the player is eligible for. */
+export function teeFor(t: Tournament, p: Player): Tee | null {
+  const locked = p.tee_locked_at ? t.course.tees.find((x) => x.id === p.tee_id) : undefined;
+  return locked ?? eligibleTees(t.start_date, p, t.course.tees)[0] ?? null;
+}
+
 export function playingHcpFor(t: Tournament, p: Player): number {
-  const tee = t.course.tees.find((x) => x.id === p.tee_id) ?? t.course.tees[0];
+  const tee = teeFor(t, p);
   if (!t.settings.net || p.handicap_index == null || !tee) return 0;
   const par = t.course.holes.reduce((s, h) => s + h.par, 0);
   const ch = E.courseHandicap(p.handicap_index, tee.slope, tee.rating, par, t.course.holes.length);

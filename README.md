@@ -15,6 +15,10 @@ Next.js, TypeScript and PostgreSQL.
 Choose a database region close to the club and set the Vercel function region to match.
 Check both providers' current plan terms and backup options before a real event.
 
+## Upgrading a database from the first version
+
+Run `lib/upgrade-tees.sql` in Neon's SQL editor **before** uploading the new code.
+
 ## Run it on your computer
 
 Needs Node 22+ and PostgreSQL.
@@ -27,8 +31,8 @@ Needs Node 22+ and PostgreSQL.
 
 ## Running a tournament
 
-1. **Courses**: add pars and stroke indexes, then tee sets.
-2. **Tournaments**: create one, then set stage date windows on Overview.
+1. **Courses**: add pars and stroke indexes, then tee sets (colour, gender, rating, slope, optional yards).
+2. **Tournaments**: create one, then set tee restrictions and stage date windows on Overview.
 3. **Players**: paste the roster. Passwords are shown once, so copy them then. Mark handicaps verified.
 4. **Staff**: create desk accounts and choose their permissions.
 5. **Pods**: draw or assign, then create fixtures.
@@ -37,6 +41,11 @@ Needs Node 22+ and PostgreSQL.
 8. When the final is verified, close the tournament and download the CSV exports.
 
 ## Rules as implemented (please confirm)
+
+- A player's default tee is the lowest course rating they are eligible for (then lowest slope).
+- A player confirms a tee once, for the whole tournament, before entering scores. If an opponent or staff
+  enter the first score for someone who has not confirmed, that player's default tee is locked.
+  Only the Super Admin can change a locked tee.
 
 - Course handicap = index x slope / 113 + (course rating - par), then x allowance, rounded once (.5 up).
   On a 9-hole course the index is halved and the tee's 9-hole rating and slope are used.

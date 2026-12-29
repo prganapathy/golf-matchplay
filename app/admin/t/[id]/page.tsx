@@ -1,6 +1,7 @@
 import { headers } from 'next/headers';
 import { requireStaff } from '@/lib/auth';
-import { loadBoard } from '@/lib/data';
+import { loadBoard, teeFor } from '@/lib/data';
+import { TeeRules } from '@/components/TeeRules';
 import { saveTournament, archiveTournament } from '@/app/actions';
 import { SettingsFields } from '@/components/SettingsFields';
 import { ConfirmButton } from '@/components/client';
@@ -31,6 +32,10 @@ export default async function Overview({ params }: { params: Promise<{ id: strin
       </p>
       {a.role === 'admin' && (
         <>
+          <TeeRules t={b.t} back={back} scored={b.matches.some((m) => m.strokes)} />
+          {b.players.some((p) => !teeFor(b.t, p)) && (
+            <p className="flash bad">Not eligible for any tee: {b.players.filter((p) => !teeFor(b.t, p)).map((p) => p.name).join(', ')}</p>
+          )}
           <h2>Settings and stage deadlines</h2>
           <form action={saveTournament} className="stack panel">
             <input type="hidden" name="back" value={back} /><input type="hidden" name="t" value={b.t.id} />

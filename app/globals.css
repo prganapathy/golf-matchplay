@@ -49,3 +49,4 @@ details summary { cursor:pointer; padding:6px 0; color:var(--green); }
 .bracket { display:flex; gap:14px; overflow-x:auto; align-items:stretch; }
 .round { min-width:250px; flex:1; display:flex; flex-direction:column; } .round ul.cards { flex:1; align-content:space-around; }
 .champion { background:var(--soft); padding:12px; border-radius:10px; font-size:1.1rem; }
+input[type=radio] { width:20px; height:20px; }

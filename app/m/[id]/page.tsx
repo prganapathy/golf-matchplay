@@ -2,11 +2,12 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { one } from '@/lib/db';
 import { currentActor } from '@/lib/auth';
-import { loadBoard, isDone } from '@/lib/data';
+import { loadBoard, isDone, teeFor } from '@/lib/data';
 import { mayScore } from '@/lib/service';
 import { schedule, setScorer, submitMatch, matchAction } from '@/app/actions';
 import { Scorecard } from '@/components/Scorecard';
 import { AutoRefresh, ConfirmButton } from '@/components/client';
+import { TeeChoice } from '@/components/TeeChoice';
 import { MatchBadges, HcpBadge, nameOf, result, when } from '@/components/views';
 
 export const dynamic = 'force-dynamic';
@@ -25,7 +26,9 @@ export default async function MatchPage({ params }: { params: Promise<{ id: stri
   if (!p1 || !p2) notFound();
 
   const mine = actor.role === 'player' && (actor.id === p1.id || actor.id === p2.id);
-  const editable = mayScore(b.t, m, actor) && (b.t.status !== 'completed' || actor.role === 'admin');
+  const me = actor.role === 'player' && mine ? b.byId.get(actor.id)! : undefined;
+  const needsTee = !!me && !me.tee_locked_at && !isDone(m);
+  const editable = !needsTee && mayScore(b.t, m, actor) && (b.t.status !== 'completed' || actor.role === 'admin');
   const canSchedule = !isDone(m) && (mine || (actor.role !== 'player' && actor.canAllocate));
   const hidden = (<><input type="hidden" name="back" value={`/m/${m.id}`} /><input type="hidden" name="match" value={m.id} /></>);
   const time = (d: Date) => d.toLocaleTimeString('en-GB', { timeZone: b.t.timezone, hour: '2-digit', minute: '2-digit' });
@@ -47,6 +50,11 @@ export default async function MatchPage({ params }: { params: Promise<{ id: stri
           : receiver === null ? 'Level handicaps: no strokes.'
           : `${receiver === 0 ? p1.name : p2.name} receives ${Math.abs(v.ph.p1 - v.ph.p2)} strokes (playing handicaps ${v.ph.p1} and ${v.ph.p2}).`}
       </p>
+
+      <p className="muted">
+        Tees: {[p1, p2].map((p) => `${p.name}: ${teeFor(b.t, p)?.name ?? 'none eligible'}${p.tee_locked_at ? '' : ' (not confirmed)'}`).join(' · ')}
+      </p>
+      {needsTee && <TeeChoice t={b.t} player={me} back={`/m/${m.id}`} />}
 
       {canSchedule && (
         <details className="panel" open={!m.scheduled_at && mine}>

@@ -48,6 +48,7 @@ create table if not exists players (
   contact text not null default '',
   tee_id text,
   tee_override_note text not null default '',
+  tee_locked_at timestamptz,
   pod_id int references pods(id) on delete set null,
   check_in text not null default 'not_checked_in'
     check (check_in in ('not_checked_in','checked_in','on_course','no_show','withdrawn')),

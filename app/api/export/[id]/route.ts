@@ -1,6 +1,6 @@
 import { currentActor } from '@/lib/auth';
 import { q } from '@/lib/db';
-import { loadBoard } from '@/lib/data';
+import { loadBoard, teeFor } from '@/lib/data';
 
 function csv(rows: unknown[][]) {
   return rows.map((r) => r.map((v) => {
@@ -19,8 +19,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const pod = (id: number | null) => b.pods.find((p) => p.id === id)?.name ?? '';
   let rows: unknown[][];
   if (type === 'players') {
-    rows = [['Name', 'Handicap index', 'Verified', 'Gender', 'Pod', 'Check-in', 'Checked in at (UTC)', 'By'],
-      ...b.players.map((p) => [p.name, p.handicap_index, p.hcp_verified, p.gender, pod(p.pod_id), p.check_in, p.checked_in_at, p.checked_in_by])];
+    rows = [['Name', 'Handicap index', 'Verified', 'Gender', 'Tee', 'Tee locked', 'Pod', 'Check-in', 'Checked in at (UTC)', 'By'],
+      ...b.players.map((p) => [p.name, p.handicap_index, p.hcp_verified, p.gender, teeFor(b.t, p)?.name, !!p.tee_locked_at, pod(p.pod_id), p.check_in, p.checked_in_at, p.checked_in_by])];
   } else if (type === 'matches') {
     rows = [['Match', 'Stage', 'Pod', 'Round', 'Player 1', 'Player 2', 'Playing hcp 1', 'Playing hcp 2', 'Scheduled', 'Status', 'Overdue', 'Winner', 'Result', 'How', 'Card received at (UTC)', 'By'],
       ...b.matches.map((m) => {

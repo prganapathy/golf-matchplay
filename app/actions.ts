@@ -6,7 +6,8 @@ import { fail, UserError } from '@/lib/errors';
 import {
   attempt, checkPassword, hashPassword, startSession, endSession, currentActor, requireAdmin, requireStaff, newPin,
 } from '@/lib/auth';
-import { loadBoard, type Settings, type Tee } from '@/lib/data';
+import { loadBoard, type Settings } from '@/lib/data';
+import { teeProblems, type CourseTee } from '@/lib/tees';
 import * as S from '@/lib/service';
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? '').trim();
@@ -129,18 +130,72 @@ export async function addCourse(f: FormData) {
   });
 }
 
+function readTee(f: FormData, id: string): CourseTee {
+  const tee = {
+    id, name: str(f, 'name'), color: str(f, 'color'), gender: str(f, 'gender'),
+    rating: num(f, 'rating'), slope: num(f, 'slope'), distance: opt(f, 'distance'),
+  };
+  if (!tee.name || !(tee.rating > 20 && tee.rating < 90) || !(tee.slope >= 55 && tee.slope <= 155))
+    fail('Enter a tee name, a course rating and a slope from 55 to 155.');
+  if (!['', 'M', 'F'].includes(tee.gender)) fail('Choose a gender.');
+  if (tee.distance != null && !(tee.distance > 0 && tee.distance < 20000)) fail('Check the total distance.');
+  return tee;
+}
+
 export async function addTee(f: FormData) {
   await requireAdmin();
   await run(f, async () => {
-    const tee: Tee = {
-      id: S.newTeeId(), name: str(f, 'name'), color: str(f, 'color'), rating: num(f, 'rating'), slope: num(f, 'slope'),
-      minAge: opt(f, 'minAge'), maxAge: opt(f, 'maxAge'), minHcp: opt(f, 'minHcp'), maxHcp: opt(f, 'maxHcp'),
-      gender: str(f, 'gender'),
-    };
-    if (!tee.name || !(tee.rating > 20 && tee.rating < 90) || !(tee.slope >= 55 && tee.slope <= 155))
-      fail('Enter a tee name, a course rating and a slope from 55 to 155.');
-    await q(`update courses set tees = tees || $2::jsonb where id=$1`, [num(f, 'course'), JSON.stringify([tee])]);
+    await q(`update courses set tees = tees || $2::jsonb where id=$1`,
+      [num(f, 'course'), JSON.stringify([readTee(f, S.newTeeId())])]);
     return 'Tee set added.';
+  });
+}
+
+export async function editTee(f: FormData) {
+  await requireAdmin();
+  await run(f, async () => {
+    const id = str(f, 'tee');
+    const tee = readTee(f, id);
+    await q(
+      `update courses set tees = (select jsonb_agg(case when x->>'id' = $2 then $3::jsonb else x end order by n)
+         from jsonb_array_elements(tees) with ordinality as e(x, n)) where id=$1 and jsonb_array_length(tees) > 0`,
+      [num(f, 'course'), id, JSON.stringify(tee)]);
+    return 'Tee saved. To use the change in an existing tournament, open it and press "Reload tees from course".';
+  });
+}
+
+export async function saveTeeRules(f: FormData) {
+  await requireAdmin();
+  await run(f, async () => {
+    const b = await loadBoard(num(f, 't'));
+    const tees = b.t.course.tees.map((tee) => {
+      const n = (k: string) => opt(f, `${k}:${tee.id}`);
+      const rules = {
+        allowGender: str(f, `allowGender:${tee.id}`),
+        minAge: n('minAge'), maxAge: n('maxAge'), minHcp: n('minHcp'), maxHcp: n('maxHcp'),
+      };
+      if ((rules.minAge != null && rules.maxAge != null && rules.minAge > rules.maxAge) ||
+          (rules.minHcp != null && rules.maxHcp != null && rules.minHcp > rules.maxHcp))
+        fail(`${tee.name}: a minimum is higher than its maximum.`);
+      return { ...tee, ...rules };
+    });
+    await q('update tournaments set course=$2 where id=$1', [b.t.id, JSON.stringify({ ...b.t.course, tees })]);
+    return 'Tee restrictions saved. Players who have not confirmed a tee get the new default.';
+  });
+}
+
+export async function refreshTees(f: FormData) {
+  await requireAdmin();
+  await run(f, async () => {
+    await S.refreshTees(num(f, 't'));
+    return 'Tees reloaded from the course library.';
+  });
+}
+
+export async function chooseTee(f: FormData) {
+  await run(f, async () => {
+    await S.chooseTee(await actorOrFail(), str(f, 'tee'));
+    return 'Tee confirmed and locked.';
   });
 }
 
@@ -182,7 +237,7 @@ export async function createTournament(f: FormData) {
     const name = str(f, 'name');
     if (!name || !str(f, 'date')) fail('Enter a name and start date.');
     const slug = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'event'}-${newPin()}`;
-    const snapshot = { name: c.name, location: c.location, holes: c.holes, tees: c.tees };
+    const snapshot = { id: c.id, name: c.name, location: c.location, holes: c.holes, tees: c.tees.map(S.tournamentTee) };
     const row = await one(
       'insert into tournaments (slug, name, start_date, course, settings) values ($1,$2,$3,$4,$5) returning id',
       [slug, name, str(f, 'date'), JSON.stringify(snapshot), JSON.stringify(readSettings(f))]);
@@ -257,11 +312,14 @@ export async function savePlayer(f: FormData) {
     const tee = b.t.course.tees.find((x) => x.id === str(f, 'tee'));
     const note = str(f, 'teeNote');
     if (tee) {
-      const problems = S.teeProblems(b.t, next, tee);
+      // Re-saving an already confirmed tee does not need a fresh reason.
+      const problems = p.tee_locked_at && p.tee_id === tee.id ? [] : teeProblems(b.t.start_date, next, tee);
       if (problems.length && !note) fail(`${tee.name} tee not allowed: ${problems.join(', ')}. Add an override note to force it.`);
     }
     await q(
-      `update players set handicap_index=$2, hcp_verified=$3, hcp_note=$4, gender=$5, dob=$6, tee_id=$7, tee_override_note=$8 where id=$1`,
+      `update players set handicap_index=$2, hcp_verified=$3, hcp_note=$4, gender=$5, dob=$6, tee_id=$7, tee_override_note=$8,
+         tee_locked_at = case when $7::text is null then null when tee_id = $7 then coalesce(tee_locked_at, now()) else now() end
+       where id=$1`,
       [p.id, next.handicap_index, f.has('verified'), str(f, 'hcpNote'), next.gender, next.dob, tee?.id ?? null, note]);
     return `${p.name} saved. Matches already being scored keep their original strokes.`;
   });

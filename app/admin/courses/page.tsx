@@ -1,6 +1,8 @@
 import { q } from '@/lib/db';
 import { requireAdmin } from '@/lib/auth';
-import { addCourse, addTee, removeTee } from '@/app/actions';
+import { addCourse, addTee, editTee, removeTee } from '@/app/actions';
+import { TeeFields } from '@/components/TeeFields';
+import { ConfirmButton } from '@/components/client';
 
 export default async function Courses() {
   await requireAdmin();
@@ -16,25 +18,27 @@ export default async function Courses() {
             {c.holes.length} holes · par {c.holes.reduce((s: number, h: any) => s + h.par, 0)}
           </p>
           {c.tees.map((t: any) => (
-            <form action={removeTee} className="row" key={t.id}>
-              {back}<input type="hidden" name="course" value={c.id} /><input type="hidden" name="tee" value={t.id} />
-              <span><strong>{t.name}</strong> {t.color} · rating {t.rating} · slope {t.slope}</span>
-              <button className="ghost small">Remove</button>
-            </form>
+            <div key={t.id}>
+              <p><strong>{t.name}</strong> <span className="muted">{[t.color, t.gender || 'Any gender', `rating ${t.rating}`, `slope ${t.slope}`, t.distance && `${t.distance} yds`].filter(Boolean).join(' · ')}</span></p>
+              <details>
+                <summary>Edit {t.name}</summary>
+                <form action={editTee} className="row">
+                  {back}<input type="hidden" name="course" value={c.id} /><input type="hidden" name="tee" value={t.id} />
+                  <TeeFields tee={t} />
+                  <button>Save tee</button>
+                </form>
+                <form action={removeTee}>
+                  {back}<input type="hidden" name="course" value={c.id} /><input type="hidden" name="tee" value={t.id} />
+                  <p><ConfirmButton className="danger small" ask={`Remove the ${t.name} tee?`}>Remove tee</ConfirmButton></p>
+                </form>
+              </details>
+            </div>
           ))}
           <details open={!c.tees.length}>
             <summary>Add a tee set</summary>
             <form action={addTee} className="row">
               {back}<input type="hidden" name="course" value={c.id} />
-              <label>Tee name<input name="name" required /></label>
-              <label>Colour<input className="short" name="color" /></label>
-              <label>Course rating<input className="short" name="rating" type="number" step="0.1" required /></label>
-              <label>Slope<input className="short" name="slope" type="number" required /></label>
-              <label>Min age<input className="short" name="minAge" type="number" /></label>
-              <label>Max age<input className="short" name="maxAge" type="number" /></label>
-              <label>Min index<input className="short" name="minHcp" type="number" step="0.1" /></label>
-              <label>Max index<input className="short" name="maxHcp" type="number" step="0.1" /></label>
-              <label>Gender<select name="gender"><option value="">Any</option><option>M</option><option>F</option></select></label>
+              <TeeFields />
               <button>Add tee</button>
             </form>
           </details>

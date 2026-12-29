@@ -2,7 +2,8 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { q, one, tx, type Db } from './db';
 import { fail } from './errors';
 import * as E from './engine';
-import { loadBoard, scoreMatch, isDone, playingHcpFor, type Match, type Player, type Tournament, type Tee } from './data';
+import { eligibleTees, type CourseTee, type Tee } from './tees';
+import { loadBoard, scoreMatch, isDone, playingHcpFor, teeFor, type Match, type Player, type Tournament } from './data';
 import { hashPassword, newPin, type Actor } from './auth';
 
 export async function audit(
@@ -33,28 +34,6 @@ async function findMatch(matchId: number) {
 
 // ---------- players ----------
 
-export function teeProblems(t: Tournament, p: Pick<Player, 'dob' | 'handicap_index' | 'gender'>, tee: Tee): string[] {
-  const out: string[] = [];
-  if (tee.minAge != null || tee.maxAge != null) {
-    if (!p.dob) out.push('date of birth is missing');
-    else {
-      const age =
-        Number(t.start_date.slice(0, 4)) - Number(p.dob.slice(0, 4)) - (t.start_date.slice(5) < p.dob.slice(5) ? 1 : 0);
-      if (tee.minAge != null && age < tee.minAge) out.push(`age ${age} is under ${tee.minAge}`);
-      if (tee.maxAge != null && age > tee.maxAge) out.push(`age ${age} is over ${tee.maxAge}`);
-    }
-  }
-  if (tee.minHcp != null || tee.maxHcp != null) {
-    if (p.handicap_index == null) out.push('handicap index is missing');
-    else {
-      if (tee.minHcp != null && p.handicap_index < tee.minHcp) out.push(`index is under ${tee.minHcp}`);
-      if (tee.maxHcp != null && p.handicap_index > tee.maxHcp) out.push(`index is over ${tee.maxHcp}`);
-    }
-  }
-  if (tee.gender && p.gender.toUpperCase() !== tee.gender.toUpperCase()) out.push(`tee is for gender ${tee.gender}`);
-  return out;
-}
-
 export function checkIndex(t: Tournament, index: number | null) {
   if (index == null) return;
   if (!Number.isFinite(index) || index < -10 || index > 54) fail('Handicap index must be between -10 and 54.');
@@ -83,9 +62,9 @@ export async function importPlayers(t: Tournament, text: string) {
   await locked(t.id, async (db) => {
     for (const r of rows) {
       const res = await q(
-        `insert into players (tournament_id, name, password_hash, handicap_index, gender, dob, tee_id)
-         values ($1,$2,$3,$4,$5,$6,$7) on conflict (tournament_id, name) do nothing returning id`,
-        [t.id, r.name, await hashPassword(r.password), r.index, r.gender, r.dob, t.course.tees[0]?.id ?? null],
+        `insert into players (tournament_id, name, password_hash, handicap_index, gender, dob)
+         values ($1,$2,$3,$4,$5,$6) on conflict (tournament_id, name) do nothing returning id`,
+        [t.id, r.name, await hashPassword(r.password), r.index, r.gender, r.dob],
         db,
       );
       if (res.length) created.push({ name: r.name, password: r.password });
@@ -184,6 +163,19 @@ export async function saveHole(matchId: number, actor: Actor, input: HoleInput, 
     if (b.t.status === 'completed' && actor.role !== 'admin') fail('The tournament is closed.');
     if (!m.p1_id || !m.p2_id) fail('Both players are not known yet.');
     if (!mayScore(b.t, m, actor)) fail('You cannot edit this card.');
+    if (actor.role === 'player' && !b.byId.get(actor.id)!.tee_locked_at) fail('Confirm your tee before entering scores.');
+    // The first score on a card fixes both tees, and with them the strokes.
+    if (!m.strokes && (p1 != null || p2 != null || conceded)) {
+      for (const id of [m.p1_id, m.p2_id]) {
+        const player = b.byId.get(id)!;
+        const tee = teeFor(b.t, player);
+        if (!tee) {
+          if (b.t.settings.net) fail(`${player.name} is not eligible for any tee. The organiser must assign one.`);
+        } else if (!player.tee_locked_at) {
+          await q('update players set tee_id=$2, tee_locked_at=now() where id=$1', [id, tee.id], db);
+        }
+      }
+    }
     const total = b.t.course.holes.length;
     const max = m.stage === 'ko' ? total + 18 : total;
     if (!Number.isInteger(seq) || seq < 1 || seq > max) fail('No such hole.');
@@ -399,6 +391,52 @@ export async function closeTournament(tournamentId: number, actor: Actor, confir
     await q(`update tournaments set status='completed' where id=$1`, [tournamentId], db);
     await audit(db, tournamentId, actor, 'close');
   });
+}
+
+/** A player confirms their tee once. Only the organiser can change it afterwards. */
+export async function chooseTee(actor: Actor, teeId: string) {
+  if (actor.role !== 'player') fail('Only a player can confirm their own tee.');
+  await locked(actor.tournamentId, async (db) => {
+    const b = await loadBoard(actor.tournamentId, db);
+    const me = b.byId.get(actor.id)!;
+    if (me.tee_locked_at) fail('Your tee is already locked. Ask the tournament desk if it is wrong.');
+    const tee = eligibleTees(b.t.start_date, me, b.t.course.tees).find((x) => x.id === teeId);
+    if (!tee) fail('You are not eligible for that tee.');
+    await q('update players set tee_id=$2, tee_locked_at=now() where id=$1', [me.id, tee.id], db);
+    await audit(db, b.t.id, actor, 'choose_tee', { new: tee.name });
+  });
+}
+
+/** Copies the course library's current tees into a tournament, keeping its restrictions. */
+export async function refreshTees(tournamentId: number) {
+  await locked(tournamentId, async (db) => {
+    const b = await loadBoard(tournamentId, db);
+    if (b.matches.some((m) => m.strokes)) fail('Scoring has started, so the tees for this tournament are fixed.');
+    const c = await one(
+      'select * from courses where ($1::int is not null and id=$1) or ($1::int is null and name=$2) order by id limit 1',
+      [b.t.course.id ?? null, b.t.course.name], db);
+    if (!c || !c.tees.length) fail('The course or its tees are no longer in the library.');
+    const tees = (c.tees as CourseTee[]).map((tee) => {
+      const old = b.t.course.tees.find((x) => x.id === tee.id);
+      return {
+        ...tournamentTee(tee),
+        ...(old && {
+          allowGender: old.allowGender ?? old.gender,
+          minAge: old.minAge, maxAge: old.maxAge, minHcp: old.minHcp, maxHcp: old.maxHcp,
+        }),
+      };
+    });
+    await q('update tournaments set course=$2 where id=$1', [tournamentId, JSON.stringify({ ...b.t.course, id: c.id, tees })], db);
+    await q(
+      'update players set tee_id=null, tee_locked_at=null where tournament_id=$1 and not (tee_id = any($2))',
+      [tournamentId, tees.map((x) => x.id)], db);
+  });
+}
+
+export function tournamentTee(t: CourseTee): Tee {
+  const { id, name, color, gender, rating, slope, distance } = t;
+  return { id, name, color, gender, rating, slope, distance: distance ?? null, allowGender: gender,
+    minAge: null, maxAge: null, minHcp: null, maxHcp: null };
 }
 
 export const newTeeId = () => randomUUID().slice(0, 8);
