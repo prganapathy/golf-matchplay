@@ -23,3 +23,21 @@ test('the tournament restriction replaces the gender on the course tee', () => {
   assert.equal(teeProblems('2027-01-15', man, tee('a', 70, { gender: 'F' })).length, 1);
   assert.equal(teeProblems('2027-01-15', man, tee('a', 70, { gender: 'F', allowGender: '' })).length, 0);
 });
+
+test('all needs both conditions, any needs one, gender always applies', () => {
+  const rules = { minAge: 60, minHcp: 18, allowGender: 'M' };
+  const all = tee('g', 68, rules);
+  const any = tee('g', 68, { ...rules, match: 'any' });
+  const passes = (t: Tee, dob: string, index: number, gender = 'M') =>
+    teeProblems('2027-01-15', { dob, handicap_index: index, gender }, t).length === 0;
+  assert.equal(passes(all, '1960-01-01', 20), true);
+  assert.equal(passes(all, '1960-01-01', 10), false);
+  assert.equal(passes(any, '1960-01-01', 10), true);
+  assert.equal(passes(any, '1990-01-01', 20), true);
+  assert.equal(passes(any, '1990-01-01', 10), false);
+  assert.equal(passes(any, '1960-01-01', 20, 'F'), false);
+});
+
+test('any with only one kind of condition still enforces it', () => {
+  assert.equal(teeProblems('2027-01-15', man, tee('g', 68, { minAge: 60, match: 'any' })).length, 1);
+});

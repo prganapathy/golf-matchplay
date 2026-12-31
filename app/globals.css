@@ -11,7 +11,7 @@ nav.tabs a { white-space:nowrap; padding:8px 12px; border:1px solid var(--line);
 .panel, ul.cards li, .holes li { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
 ul.cards { list-style:none; padding:0; display:grid; gap:8px; }
 ul.cards li > a, ul.cards li > div { display:block; color:inherit; text-decoration:none; }
-form.stack { display:grid; gap:10px; }
+.stack { display:grid; gap:10px; }
 form.row, .row { display:flex; gap:8px; flex-wrap:wrap; align-items:end; }
 label { display:grid; gap:4px; font-size:.9rem; color:var(--muted); }
 label.check { display:flex; gap:8px; align-items:center; }

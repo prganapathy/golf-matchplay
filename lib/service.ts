@@ -2,8 +2,8 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { q, one, tx, type Db } from './db';
 import { fail } from './errors';
 import * as E from './engine';
-import { eligibleTees, type CourseTee, type Tee } from './tees';
-import { loadBoard, scoreMatch, isDone, playingHcpFor, teeFor, type Match, type Player, type Tournament } from './data';
+import { teeProblems, type CourseTee, type Tee } from './tees';
+import { loadBoard, scoreMatch, isDone, lineup, type Match, type Player, type Tournament } from './data';
 import { hashPassword, newPin, type Actor } from './auth';
 
 export async function audit(
@@ -163,17 +163,15 @@ export async function saveHole(matchId: number, actor: Actor, input: HoleInput, 
     if (b.t.status === 'completed' && actor.role !== 'admin') fail('The tournament is closed.');
     if (!m.p1_id || !m.p2_id) fail('Both players are not known yet.');
     if (!mayScore(b.t, m, actor)) fail('You cannot edit this card.');
-    if (actor.role === 'player' && !b.byId.get(actor.id)!.tee_locked_at) fail('Confirm your tee before entering scores.');
-    // The first score on a card fixes both tees, and with them the strokes.
+    // Both players confirm handicap and tee before the first score, which then fixes the strokes.
     if (!m.strokes && (p1 != null || p2 != null || conceded)) {
       for (const id of [m.p1_id, m.p2_id]) {
         const player = b.byId.get(id)!;
-        const tee = teeFor(b.t, player);
-        if (!tee) {
-          if (b.t.settings.net) fail(`${player.name} is not eligible for any tee. The organiser must assign one.`);
-        } else if (!player.tee_locked_at) {
-          await q('update players set tee_id=$2, tee_locked_at=now() where id=$1', [id, tee.id], db);
-        }
+        const { entry, tee } = lineup(b.t, m, player);
+        if (!entry) fail(`${player.name} has not confirmed handicap and tee for this match.`);
+        const stillAllowed = tee && (entry.override_note ||
+          !teeProblems(b.t.start_date, { ...player, handicap_index: entry.handicap_index }, tee).length);
+        if (!stillAllowed) fail(`${player.name}'s tee is no longer allowed. Confirm handicap and tee again.`);
       }
     }
     const total = b.t.course.holes.length;
@@ -192,7 +190,7 @@ export async function saveHole(matchId: number, actor: Actor, input: HoleInput, 
         [matchId, seq, p1, p2, conceded, actor.name], db,
       );
     }
-    const strokes = m.strokes ?? { p1: playingHcpFor(b.t, b.byId.get(m.p1_id)!), p2: playingHcpFor(b.t, b.byId.get(m.p2_id)!) };
+    const strokes = m.strokes ?? { p1: lineup(b.t, m, b.byId.get(m.p1_id)!).ph, p2: lineup(b.t, m, b.byId.get(m.p2_id)!).ph };
     await q(
       `update matches set strokes=$2, updated_by=$3, updated_at=now(),
          status = case when status='open' then 'in_progress' else status end where id=$1`,
@@ -393,17 +391,42 @@ export async function closeTournament(tournamentId: number, actor: Actor, confir
   });
 }
 
-/** A player confirms their tee once. Only the organiser can change it afterwards. */
-export async function chooseTee(actor: Actor, teeId: string) {
-  if (actor.role !== 'player') fail('Only a player can confirm their own tee.');
-  await locked(actor.tournamentId, async (db) => {
-    const b = await loadBoard(actor.tournamentId, db);
-    const me = b.byId.get(actor.id)!;
-    if (me.tee_locked_at) fail('Your tee is already locked. Ask the tournament desk if it is wrong.');
-    const tee = eligibleTees(b.t.start_date, me, b.t.course.tees).find((x) => x.id === teeId);
-    if (!tee) fail('You are not eligible for that tee.');
-    await q('update players set tee_id=$2, tee_locked_at=now() where id=$1', [me.id, tee.id], db);
-    await audit(db, b.t.id, actor, 'choose_tee', { new: tee.name });
+/** Before each match: the player's latest handicap index and the tee they will play. */
+export async function confirmEntry(
+  matchId: number, actor: Actor, playerId: number, index: number | null, teeId: string, note: string,
+) {
+  const tid = await findMatch(matchId);
+  await locked(tid, async (db) => {
+    const b = await loadBoard(tid, db);
+    const m = b.matches.find((x) => x.id === matchId)!;
+    if (playerId !== m.p1_id && playerId !== m.p2_id) fail('That player is not in this match.');
+    if (actor.role === 'player' ? actor.id !== playerId : !actor.canEditScores && !actor.canAllocate)
+      fail('You cannot confirm this for that player.');
+    if (isDone(m) || m.strokes) fail('Scoring has started, so handicap and tee are fixed for this match.');
+    const player = b.byId.get(playerId)!;
+    if (index == null && b.t.settings.net) fail('Enter the handicap index.');
+    checkIndex(b.t, index);
+    if (index != null) index = Math.round(index * 10) / 10;
+    const tee = b.t.course.tees.find((x) => x.id === teeId);
+    if (!tee) fail('Choose a tee.');
+    const problems = teeProblems(b.t.start_date, { ...player, handicap_index: index }, tee);
+    const override = problems.length ? note : '';
+    if (problems.length && !(actor.role === 'admin' && override))
+      fail(`${tee.name} tee not allowed: ${problems.join(', ')}.`);
+    await q(
+      `insert into match_entries (match_id, player_id, handicap_index, tee_id, override_note, confirmed_by)
+       values ($1,$2,$3,$4,$5,$6)
+       on conflict (match_id, player_id) do update
+         set handicap_index=$3, tee_id=$4, override_note=$5, confirmed_by=$6, confirmed_at=now()`,
+      [matchId, playerId, index, teeId, override, actor.name], db);
+    if (index !== player.handicap_index) {
+      // A new figure has not been checked by the organiser yet.
+      await q('update players set handicap_index=$2, hcp_verified=false where id=$1', [playerId, index], db);
+    }
+    await audit(db, tid, actor, 'confirm_entry', {
+      matchId, old: `${player.name}: index ${player.handicap_index ?? '-'}`,
+      new: `index ${index ?? '-'}, ${tee.name} tee`, note: override,
+    });
   });
 }
 
@@ -411,7 +434,6 @@ export async function chooseTee(actor: Actor, teeId: string) {
 export async function refreshTees(tournamentId: number) {
   await locked(tournamentId, async (db) => {
     const b = await loadBoard(tournamentId, db);
-    if (b.matches.some((m) => m.strokes)) fail('Scoring has started, so the tees for this tournament are fixed.');
     const c = await one(
       'select * from courses where ($1::int is not null and id=$1) or ($1::int is null and name=$2) order by id limit 1',
       [b.t.course.id ?? null, b.t.course.name], db);
@@ -422,13 +444,15 @@ export async function refreshTees(tournamentId: number) {
         ...tournamentTee(tee),
         ...(old && {
           allowGender: old.allowGender ?? old.gender,
-          minAge: old.minAge, maxAge: old.maxAge, minHcp: old.minHcp, maxHcp: old.maxHcp,
+          minAge: old.minAge, maxAge: old.maxAge, minHcp: old.minHcp, maxHcp: old.maxHcp, match: old.match,
         }),
       };
     });
     await q('update tournaments set course=$2 where id=$1', [tournamentId, JSON.stringify({ ...b.t.course, id: c.id, tees })], db);
+    // Unplayed matches that chose a removed tee must be confirmed again.
     await q(
-      'update players set tee_id=null, tee_locked_at=null where tournament_id=$1 and not (tee_id = any($2))',
+      `delete from match_entries e using matches m where m.id=e.match_id and m.tournament_id=$1
+         and m.strokes is null and not (e.tee_id = any($2))`,
       [tournamentId, tees.map((x) => x.id)], db);
   });
 }

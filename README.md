@@ -19,6 +19,8 @@ Check both providers' current plan terms and backup options before a real event.
 
 Run `lib/upgrade-tees.sql` in Neon's SQL editor **before** uploading the new code.
 
+For per-match handicap and tee confirmation, also run `lib/upgrade-match-entries.sql` before uploading.
+
 ## Run it on your computer
 
 Needs Node 22+ and PostgreSQL.
@@ -43,9 +45,11 @@ Needs Node 22+ and PostgreSQL.
 ## Rules as implemented (please confirm)
 
 - A player's default tee is the lowest course rating they are eligible for (then lowest slope).
-- A player confirms a tee once, for the whole tournament, before entering scores. If an opponent or staff
-  enter the first score for someone who has not confirmed, that player's default tee is locked.
-  Only the Super Admin can change a locked tee.
+- Before each match both players confirm their handicap index and tee; staff can do it for them.
+  Both can be changed until the first score, which fixes the strokes. A changed index is saved to the
+  player and marked unverified.
+- A tee's age and index limits can require ALL or ANY. Gender always applies. Age is taken on the
+  tournament start date.
 
 - Course handicap = index x slope / 113 + (course rating - par), then x allowance, rounded once (.5 up).
   On a 9-hole course the index is halved and the tee's 9-hole rating and slope are used.

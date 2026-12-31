@@ -58,6 +58,14 @@ export type HoleRow = {
   updated_by: string;
   updated_at: Date;
 };
+export type Entry = {
+  match_id: number;
+  player_id: number;
+  handicap_index: number | null;
+  tee_id: string;
+  override_note: string;
+  confirmed_by: string;
+};
 export type Match = {
   id: number;
   tournament_id: number;
@@ -81,28 +89,35 @@ export type Match = {
   updated_by: string | null;
   updated_at: Date | null;
   holes: HoleRow[];
+  entries: Entry[];
 };
 
 export const isDone = (m: Match) => m.status === 'submitted' || m.status === 'verified';
 
-/** The confirmed tee, or else the default: the lowest rating the player is eligible for. */
+/** The default tee: the lowest rating the player is eligible for on their latest index. */
 export function teeFor(t: Tournament, p: Player): Tee | null {
-  const locked = p.tee_locked_at ? t.course.tees.find((x) => x.id === p.tee_id) : undefined;
-  return locked ?? eligibleTees(t.start_date, p, t.course.tees)[0] ?? null;
+  return eligibleTees(t.start_date, p, t.course.tees)[0] ?? null;
 }
 
-export function playingHcpFor(t: Tournament, p: Player): number {
-  const tee = teeFor(t, p);
-  if (!t.settings.net || p.handicap_index == null || !tee) return 0;
+export function playingHcp(t: Tournament, index: number | null, tee: Tee | null | undefined): number {
+  if (!t.settings.net || index == null || !tee) return 0;
   const par = t.course.holes.reduce((s, h) => s + h.par, 0);
-  const ch = E.courseHandicap(p.handicap_index, tee.slope, tee.rating, par, t.course.holes.length);
+  const ch = E.courseHandicap(index, tee.slope, tee.rating, par, t.course.holes.length);
   return E.playingHandicap(ch, t.settings.allowance);
+}
+
+/** What a player will play off in one match: their confirmation, or else the latest defaults. */
+export function lineup(t: Tournament, m: Match, p: Player) {
+  const entry = m.entries.find((e) => e.player_id === p.id);
+  const index = entry ? entry.handicap_index : p.handicap_index;
+  const tee = entry ? t.course.tees.find((x) => x.id === entry.tee_id) ?? null : teeFor(t, p);
+  return { entry, index, tee, ph: playingHcp(t, index, tee) };
 }
 
 /** Stroke allocation and running state for one match. */
 export function scoreMatch(t: Tournament, m: Match, p1?: Player, p2?: Player) {
   const total = t.course.holes.length;
-  const ph = m.strokes ?? { p1: p1 ? playingHcpFor(t, p1) : 0, p2: p2 ? playingHcpFor(t, p2) : 0 };
+  const ph = m.strokes ?? { p1: p1 ? lineup(t, m, p1).ph : 0, p2: p2 ? lineup(t, m, p2).ph : 0 };
   const diff = Math.abs(ph.p1 - ph.p2);
   const alloc = E.strokesByHole(diff, t.course.holes);
   const bySeq = new Map(m.holes.map((h) => [h.seq, h]));
@@ -145,7 +160,15 @@ export async function loadBoard(tournamentId: number, db?: Db) {
     [t.id],
     db,
   );
-  for (const m of matches) m.holes = holes.filter((h) => h.match_id === m.id);
+  const entries = await q<Entry>(
+    'select e.* from match_entries e join matches m on m.id=e.match_id where m.tournament_id=$1',
+    [t.id],
+    db,
+  );
+  for (const m of matches) {
+    m.holes = holes.filter((h) => h.match_id === m.id);
+    m.entries = entries.filter((e) => e.match_id === m.id && (e.player_id === m.p1_id || e.player_id === m.p2_id));
+  }
   const byId = new Map(players.map((p) => [p.id, p]));
   const rounds = Math.max(0, ...matches.filter((m) => m.stage === 'ko' && !m.is_third_place).map((m) => m.round));
   const today = localToday(t.timezone);

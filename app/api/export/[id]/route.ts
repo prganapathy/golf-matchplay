@@ -1,6 +1,6 @@
 import { currentActor } from '@/lib/auth';
 import { q } from '@/lib/db';
-import { loadBoard, teeFor } from '@/lib/data';
+import { loadBoard, teeFor, lineup } from '@/lib/data';
 
 function csv(rows: unknown[][]) {
   return rows.map((r) => r.map((v) => {
@@ -19,13 +19,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const pod = (id: number | null) => b.pods.find((p) => p.id === id)?.name ?? '';
   let rows: unknown[][];
   if (type === 'players') {
-    rows = [['Name', 'Handicap index', 'Verified', 'Gender', 'Tee', 'Tee locked', 'Pod', 'Check-in', 'Checked in at (UTC)', 'By'],
-      ...b.players.map((p) => [p.name, p.handicap_index, p.hcp_verified, p.gender, teeFor(b.t, p)?.name, !!p.tee_locked_at, pod(p.pod_id), p.check_in, p.checked_in_at, p.checked_in_by])];
+    rows = [['Name', 'Handicap index', 'Verified', 'Gender', 'Default tee', 'Pod', 'Check-in', 'Checked in at (UTC)', 'By'],
+      ...b.players.map((p) => [p.name, p.handicap_index, p.hcp_verified, p.gender, teeFor(b.t, p)?.name, pod(p.pod_id), p.check_in, p.checked_in_at, p.checked_in_by])];
   } else if (type === 'matches') {
-    rows = [['Match', 'Stage', 'Pod', 'Round', 'Player 1', 'Player 2', 'Playing hcp 1', 'Playing hcp 2', 'Scheduled', 'Status', 'Overdue', 'Winner', 'Result', 'How', 'Card received at (UTC)', 'By'],
+    rows = [['Match', 'Stage', 'Pod', 'Round', 'Player 1', 'Player 2', 'Playing hcp 1', 'Playing hcp 2', 'Scheduled', 'Status', 'Overdue', 'Winner', 'Result', 'How', 'Card received at (UTC)', 'By', 'Index 1', 'Tee 1', 'Index 2', 'Tee 2'],
       ...b.matches.map((m) => {
         const v = b.views.get(m.id)!;
-        return [m.id, m.stage === 'ko' ? 'Knockout' : 'Pod', pod(m.pod_id), m.round, name(m.p1_id), name(m.p2_id), v.ph.p1, v.ph.p2, m.scheduled_at, v.label, v.overdue, name(m.winner_id), m.result_text, m.result_type, m.card_received_at, m.card_received_by];
+        return [m.id, m.stage === 'ko' ? 'Knockout' : 'Pod', pod(m.pod_id), m.round, name(m.p1_id), name(m.p2_id), v.ph.p1, v.ph.p2, m.scheduled_at, v.label, v.overdue, name(m.winner_id), m.result_text, m.result_type, m.card_received_at, m.card_received_by,
+          ...[m.p1_id, m.p2_id].flatMap((id) => {
+            const e = m.entries.find((x) => x.player_id === id);
+            return [e?.handicap_index, b.t.course.tees.find((x) => x.id === e?.tee_id)?.name];
+          })];
       })];
   } else if (type === 'holes') {
     rows = [['Match', 'Order', 'Hole', 'Player 1', 'Gross 1', 'Net 1', 'Player 2', 'Gross 2', 'Net 2', 'Result', 'Conceded', 'Updated by'],

@@ -90,6 +90,16 @@ create table if not exists match_holes (
   updated_at timestamptz not null default now(),
   primary key (match_id, seq)
 );
+create table if not exists match_entries (
+  match_id int not null references matches(id) on delete cascade,
+  player_id int not null references players(id) on delete cascade,
+  handicap_index numeric(4,1),
+  tee_id text not null,
+  override_note text not null default '',
+  confirmed_by text not null,
+  confirmed_at timestamptz not null default now(),
+  primary key (match_id, player_id)
+);
 create table if not exists audit_log (
   id serial primary key,
   tournament_id int not null references tournaments(id) on delete cascade,

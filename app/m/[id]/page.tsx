@@ -2,12 +2,12 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { one } from '@/lib/db';
 import { currentActor } from '@/lib/auth';
-import { loadBoard, isDone, teeFor } from '@/lib/data';
+import { loadBoard, isDone, lineup } from '@/lib/data';
 import { mayScore } from '@/lib/service';
 import { schedule, setScorer, submitMatch, matchAction } from '@/app/actions';
 import { Scorecard } from '@/components/Scorecard';
 import { AutoRefresh, ConfirmButton } from '@/components/client';
-import { TeeChoice } from '@/components/TeeChoice';
+import { MatchEntry } from '@/components/MatchEntry';
 import { MatchBadges, HcpBadge, nameOf, result, when } from '@/components/views';
 
 export const dynamic = 'force-dynamic';
@@ -26,9 +26,11 @@ export default async function MatchPage({ params }: { params: Promise<{ id: stri
   if (!p1 || !p2) notFound();
 
   const mine = actor.role === 'player' && (actor.id === p1.id || actor.id === p2.id);
-  const me = actor.role === 'player' && mine ? b.byId.get(actor.id)! : undefined;
-  const needsTee = !!me && !me.tee_locked_at && !isDone(m);
-  const editable = !needsTee && mayScore(b.t, m, actor) && (b.t.status !== 'completed' || actor.role === 'admin');
+  const sides = [p1, p2].map((p) => ({ player: p, ...lineup(b.t, m, p) }));
+  const beforeStart = !m.strokes && !isDone(m);
+  const ready = !beforeStart || sides.every((x) => x.entry);
+  const editable = ready && mayScore(b.t, m, actor) && (b.t.status !== 'completed' || actor.role === 'admin');
+  const staffConfirms = actor.role !== 'player' && (actor.canEditScores || actor.canAllocate);
   const canSchedule = !isDone(m) && (mine || (actor.role !== 'player' && actor.canAllocate));
   const hidden = (<><input type="hidden" name="back" value={`/m/${m.id}`} /><input type="hidden" name="match" value={m.id} /></>);
   const time = (d: Date) => d.toLocaleTimeString('en-GB', { timeZone: b.t.timezone, hour: '2-digit', minute: '2-digit' });
@@ -51,10 +53,34 @@ export default async function MatchPage({ params }: { params: Promise<{ id: stri
           : `${receiver === 0 ? p1.name : p2.name} receives ${Math.abs(v.ph.p1 - v.ph.p2)} strokes (playing handicaps ${v.ph.p1} and ${v.ph.p2}).`}
       </p>
 
-      <p className="muted">
-        Tees: {[p1, p2].map((p) => `${p.name}: ${teeFor(b.t, p)?.name ?? 'none eligible'}${p.tee_locked_at ? '' : ' (not confirmed)'}`).join(' · ')}
-      </p>
-      {needsTee && <TeeChoice t={b.t} player={me} back={`/m/${m.id}`} />}
+      <div className="panel stack">
+        <strong>{beforeStart ? 'Before you play: handicap and tee' : 'Handicap and tee for this match'}</strong>
+        {sides.map(({ player, entry, index, tee }) => {
+          const canConfirm = beforeStart && (staffConfirms || (actor.role === 'player' && actor.id === player.id));
+          return (
+            <div key={player.id}>
+              <div>
+                {player.name}:{' '}
+                {entry
+                  ? <span>index {index ?? '—'}, {tee?.name ?? 'removed'} tee <span className="badge ok">Confirmed</span></span>
+                  : beforeStart ? <span className="badge warn">Not confirmed yet</span> : <span className="muted">not recorded</span>}
+              </div>
+              {canConfirm && (
+                <details open={!entry && !staffConfirms}>
+                  <summary>{entry ? 'Change' : 'Confirm'} for {player.name}</summary>
+                  <MatchEntry
+                    matchId={m.id} playerId={player.id} startDate={b.t.start_date} tees={b.t.course.tees}
+                    who={{ dob: player.dob, gender: player.gender, handicap_index: index }}
+                    current={entry?.tee_id} admin={actor.role === 'admin'}
+                  />
+                </details>
+              )}
+            </div>
+          );
+        })}
+        {beforeStart && !ready && <span className="muted">Scoring opens when both players are confirmed.</span>}
+        {beforeStart && b.t.settings.net && !ready && <span className="muted tiny">The strokes shown above are provisional until then.</span>}
+      </div>
 
       {canSchedule && (
         <details className="panel" open={!m.scheduled_at && mine}>

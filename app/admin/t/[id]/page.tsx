@@ -32,7 +32,7 @@ export default async function Overview({ params }: { params: Promise<{ id: strin
       </p>
       {a.role === 'admin' && (
         <>
-          <TeeRules t={b.t} back={back} scored={b.matches.some((m) => m.strokes)} />
+          <TeeRules t={b.t} back={back} />
           {b.players.some((p) => !teeFor(b.t, p)) && (
             <p className="flash bad">Not eligible for any tee: {b.players.filter((p) => !teeFor(b.t, p)).map((p) => p.name).join(', ')}</p>
           )}

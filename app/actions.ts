@@ -7,7 +7,7 @@ import {
   attempt, checkPassword, hashPassword, startSession, endSession, currentActor, requireAdmin, requireStaff, newPin,
 } from '@/lib/auth';
 import { loadBoard, type Settings } from '@/lib/data';
-import { teeProblems, type CourseTee } from '@/lib/tees';
+import type { CourseTee } from '@/lib/tees';
 import * as S from '@/lib/service';
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? '').trim();
@@ -172,6 +172,7 @@ export async function saveTeeRules(f: FormData) {
       const n = (k: string) => opt(f, `${k}:${tee.id}`);
       const rules = {
         allowGender: str(f, `allowGender:${tee.id}`),
+        match: str(f, `match:${tee.id}`) === 'any' ? ('any' as const) : ('all' as const),
         minAge: n('minAge'), maxAge: n('maxAge'), minHcp: n('minHcp'), maxHcp: n('maxHcp'),
       };
       if ((rules.minAge != null && rules.maxAge != null && rules.minAge > rules.maxAge) ||
@@ -180,7 +181,7 @@ export async function saveTeeRules(f: FormData) {
       return { ...tee, ...rules };
     });
     await q('update tournaments set course=$2 where id=$1', [b.t.id, JSON.stringify({ ...b.t.course, tees })]);
-    return 'Tee restrictions saved. Players who have not confirmed a tee get the new default.';
+    return 'Tee restrictions saved.';
   });
 }
 
@@ -192,10 +193,10 @@ export async function refreshTees(f: FormData) {
   });
 }
 
-export async function chooseTee(f: FormData) {
+export async function confirmEntry(f: FormData) {
   await run(f, async () => {
-    await S.chooseTee(await actorOrFail(), str(f, 'tee'));
-    return 'Tee confirmed and locked.';
+    await S.confirmEntry(num(f, 'match'), await actorOrFail(), num(f, 'player'), opt(f, 'handicap'), str(f, 'tee'), str(f, 'note'));
+    return 'Handicap and tee confirmed for this match.';
   });
 }
 
@@ -309,18 +310,9 @@ export async function savePlayer(f: FormData) {
       handicap_index: opt(f, 'handicap'), gender: str(f, 'gender'), dob: str(f, 'dob') || null,
     };
     S.checkIndex(b.t, next.handicap_index);
-    const tee = b.t.course.tees.find((x) => x.id === str(f, 'tee'));
-    const note = str(f, 'teeNote');
-    if (tee) {
-      // Re-saving an already confirmed tee does not need a fresh reason.
-      const problems = p.tee_locked_at && p.tee_id === tee.id ? [] : teeProblems(b.t.start_date, next, tee);
-      if (problems.length && !note) fail(`${tee.name} tee not allowed: ${problems.join(', ')}. Add an override note to force it.`);
-    }
     await q(
-      `update players set handicap_index=$2, hcp_verified=$3, hcp_note=$4, gender=$5, dob=$6, tee_id=$7, tee_override_note=$8,
-         tee_locked_at = case when $7::text is null then null when tee_id = $7 then coalesce(tee_locked_at, now()) else now() end
-       where id=$1`,
-      [p.id, next.handicap_index, f.has('verified'), str(f, 'hcpNote'), next.gender, next.dob, tee?.id ?? null, note]);
+      `update players set handicap_index=$2, hcp_verified=$3, hcp_note=$4, gender=$5, dob=$6 where id=$1`,
+      [p.id, next.handicap_index, f.has('verified'), str(f, 'hcpNote'), next.gender, next.dob]);
     return `${p.name} saved. Matches already being scored keep their original strokes.`;
   });
 }
