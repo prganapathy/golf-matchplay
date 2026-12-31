@@ -54,9 +54,22 @@ export function teeProblems(startDate: string, p: Who, tee: Tee): string[] {
   return out;
 }
 
-/** Eligible tees, lowest course rating first (then lowest slope). The first is the default. */
-export function eligibleTees<T extends Tee>(startDate: string, p: Who, tees: T[]): T[] {
+/** The organiser's choice of standard tee for men and for women in one tournament. */
+export type Defaults = { M?: string; F?: string };
+
+export function defaultTeeId(defaults: Defaults | undefined, gender: string): string | undefined {
+  const g = gender.toUpperCase();
+  return g === 'M' || g === 'F' ? defaults?.[g] || undefined : undefined;
+}
+
+/** A player's default tee is always open to them; restrictions apply to the others. */
+export function problemsFor(startDate: string, p: Who, tee: Tee, defaults?: Defaults): string[] {
+  return tee.id === defaultTeeId(defaults, p.gender) ? [] : teeProblems(startDate, p, tee);
+}
+
+/** Every tee the player may choose, lowest course rating first. */
+export function allowedTees<T extends Tee>(startDate: string, p: Who, tees: T[], defaults?: Defaults): T[] {
   return tees
-    .filter((t) => teeProblems(startDate, p, t).length === 0)
+    .filter((t) => problemsFor(startDate, p, t, defaults).length === 0)
     .sort((a, b) => a.rating - b.rating || a.slope - b.slope);
 }

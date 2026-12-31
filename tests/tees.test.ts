@@ -1,14 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { eligibleTees, teeProblems, type Tee } from '../lib/tees.ts';
+import { allowedTees, defaultTeeId, teeProblems, type Tee } from '../lib/tees.ts';
 
 const tee = (id: string, rating: number, extra: Partial<Tee> = {}): Tee =>
   ({ id, name: id, color: '', gender: '', rating, slope: 120, ...extra });
 const tees = [tee('blue', 73), tee('white', 71), tee('gold', 69, { minAge: 60 }), tee('red', 68, { allowGender: 'F' })];
 const man = { dob: '1985-05-01', handicap_index: 12, gender: 'M' };
-const ids = (p: typeof man) => eligibleTees('2027-01-15', p, tees).map((t) => t.id);
+const ids = (p: typeof man, d = {}) => allowedTees('2027-01-15', p, tees, d).map((t) => t.id);
 
-test('default is the lowest rating the player is eligible for', () => {
+test('lists the tees a player may choose, lowest rating first', () => {
   assert.deepEqual(ids(man), ['white', 'blue']);
   assert.deepEqual(ids({ ...man, dob: '1960-01-01' }), ['gold', 'white', 'blue']);
   assert.deepEqual(ids({ ...man, gender: 'F' }), ['red', 'white', 'blue']);
@@ -40,4 +40,15 @@ test('all needs both conditions, any needs one, gender always applies', () => {
 
 test('any with only one kind of condition still enforces it', () => {
   assert.equal(teeProblems('2027-01-15', man, tee('g', 68, { minAge: 60, match: 'any' })).length, 1);
+});
+
+test('the default tee comes from the tournament choice for that gender', () => {
+  const d = { M: 'blue', F: 'red' };
+  assert.equal(defaultTeeId(d, 'm'), 'blue');
+  assert.equal(defaultTeeId(d, 'F'), 'red');
+  assert.equal(defaultTeeId(d, ''), undefined);
+});
+
+test('a default tee stays open even if the restrictions would exclude the player', () => {
+  assert.deepEqual(ids(man, { M: 'gold' }), ['gold', 'white', 'blue']);
 });

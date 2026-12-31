@@ -44,10 +44,11 @@ Needs Node 22+ and PostgreSQL.
 
 ## Rules as implemented (please confirm)
 
-- A player's default tee is the lowest course rating they are eligible for (then lowest slope).
 - Before each match both players confirm their handicap index and tee; staff can do it for them.
   Both can be changed until the first score, which fixes the strokes. A changed index is saved to the
   player and marked unverified.
+- Each tournament names a default men's and women's tee. A player can always use their default;
+  restrictions apply to the other tees.
 - A tee's age and index limits can require ALL or ANY. Gender always applies. Age is taken on the
   tournament start date.
 

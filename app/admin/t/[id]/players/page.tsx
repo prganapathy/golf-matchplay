@@ -19,7 +19,7 @@ export default async function Players({ params }: { params: Promise<{ id: string
             <span className="muted">Index {p.handicap_index ?? '—'} · </span>
             {teeFor(b.t, p)
               ? <span className="muted">default {teeFor(b.t, p)!.name} tee, playing handicap {playingHcp(b.t, p.handicap_index, teeFor(b.t, p))}</span>
-              : <span className="badge bad">No eligible tee</span>}
+              : <span className="badge warn">{p.gender ? 'No default tee set' : 'Gender missing'}</span>}
             {a.role === 'admin' && (
               <details>
                 <summary>Edit</summary>

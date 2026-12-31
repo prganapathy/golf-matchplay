@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { q, one, tx, type Db } from './db';
 import { fail } from './errors';
 import * as E from './engine';
-import { teeProblems, type CourseTee, type Tee } from './tees';
+import { problemsFor, type CourseTee, type Tee } from './tees';
 import { loadBoard, scoreMatch, isDone, lineup, type Match, type Player, type Tournament } from './data';
 import { hashPassword, newPin, type Actor } from './auth';
 
@@ -170,7 +170,7 @@ export async function saveHole(matchId: number, actor: Actor, input: HoleInput, 
         const { entry, tee } = lineup(b.t, m, player);
         if (!entry) fail(`${player.name} has not confirmed handicap and tee for this match.`);
         const stillAllowed = tee && (entry.override_note ||
-          !teeProblems(b.t.start_date, { ...player, handicap_index: entry.handicap_index }, tee).length);
+          !problemsFor(b.t.start_date, { ...player, handicap_index: entry.handicap_index }, tee, b.t.course.defaultTee).length);
         if (!stillAllowed) fail(`${player.name}'s tee is no longer allowed. Confirm handicap and tee again.`);
       }
     }
@@ -409,7 +409,7 @@ export async function confirmEntry(
     if (index != null) index = Math.round(index * 10) / 10;
     const tee = b.t.course.tees.find((x) => x.id === teeId);
     if (!tee) fail('Choose a tee.');
-    const problems = teeProblems(b.t.start_date, { ...player, handicap_index: index }, tee);
+    const problems = problemsFor(b.t.start_date, { ...player, handicap_index: index }, tee, b.t.course.defaultTee);
     const override = problems.length ? note : '';
     if (problems.length && !(actor.role === 'admin' && override))
       fail(`${tee.name} tee not allowed: ${problems.join(', ')}.`);

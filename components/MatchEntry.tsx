@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { eligibleTees, type Tee } from '@/lib/tees';
+import { allowedTees, defaultTeeId, type Defaults, type Tee } from '@/lib/tees';
 import { confirmEntry } from '@/app/actions';
 
 type Props = {
@@ -10,16 +10,18 @@ type Props = {
   tees: Tee[];
   who: { dob: string | null; gender: string; handicap_index: number | null };
   current?: string;
+  defaults?: Defaults;
   admin: boolean;
 };
 
-export function MatchEntry({ matchId, playerId, startDate, tees, who, current, admin }: Props) {
+export function MatchEntry({ matchId, playerId, startDate, tees, who, current, defaults, admin }: Props) {
   const [index, setIndex] = useState(who.handicap_index == null ? '' : String(who.handicap_index));
   const [picked, setPicked] = useState(current ?? '');
   // The list of tees follows the index being typed.
-  const allowed = eligibleTees(startDate, { ...who, handicap_index: index === '' ? null : Number(index) }, tees);
+  const allowed = allowedTees(startDate, { ...who, handicap_index: index === '' ? null : Number(index) }, tees, defaults);
+  const standard = defaultTeeId(defaults, who.gender);
   const shown = admin ? tees : allowed;
-  const tee = shown.some((t) => t.id === picked) ? picked : (allowed[0]?.id ?? '');
+  const tee = shown.some((t) => t.id === picked) ? picked : (allowed.find((t) => t.id === standard)?.id ?? '');
   const override = admin && !!tee && !allowed.some((t) => t.id === tee);
   return (
     <form action={confirmEntry} className="stack">
@@ -35,7 +37,7 @@ export function MatchEntry({ matchId, playerId, startDate, tees, who, current, a
           <input type="radio" name="tee" value={t.id} checked={tee === t.id} onChange={() => setPicked(t.id)} required />
           {t.name} {t.color && `(${t.color})`} · rating {t.rating} · slope {t.slope}
           {t.distance ? ` · ${t.distance} yds` : ''}
-          {t.id === allowed[0]?.id ? ' · default' : ''}
+          {t.id === standard ? ' · default' : ''}
           {admin && !allowed.some((a) => a.id === t.id) ? ' · outside restrictions' : ''}
         </label>
       ))}

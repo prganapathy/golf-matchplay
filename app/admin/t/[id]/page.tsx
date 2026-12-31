@@ -1,6 +1,7 @@
 import { headers } from 'next/headers';
 import { requireStaff } from '@/lib/auth';
-import { loadBoard, teeFor } from '@/lib/data';
+import { loadBoard } from '@/lib/data';
+import { allowedTees } from '@/lib/tees';
 import { TeeRules } from '@/components/TeeRules';
 import { saveTournament, archiveTournament } from '@/app/actions';
 import { SettingsFields } from '@/components/SettingsFields';
@@ -33,9 +34,13 @@ export default async function Overview({ params }: { params: Promise<{ id: strin
       {a.role === 'admin' && (
         <>
           <TeeRules t={b.t} back={back} />
-          {b.players.some((p) => !teeFor(b.t, p)) && (
-            <p className="flash bad">Not eligible for any tee: {b.players.filter((p) => !teeFor(b.t, p)).map((p) => p.name).join(', ')}</p>
+          {(!b.t.course.defaultTee?.M || !b.t.course.defaultTee?.F) && (
+            <p className="flash bad">Choose the default men&apos;s and women&apos;s tees. Until then, players have no tee preselected.</p>
           )}
+          {(() => {
+            const stuck = b.players.filter((p) => !allowedTees(b.t.start_date, p, b.t.course.tees, b.t.course.defaultTee).length);
+            return stuck.length > 0 && <p className="flash bad">No tee available for: {stuck.map((p) => p.name).join(', ')}</p>;
+          })()}
           <h2>Settings and stage deadlines</h2>
           <form action={saveTournament} className="stack panel">
             <input type="hidden" name="back" value={back} /><input type="hidden" name="t" value={b.t.id} />

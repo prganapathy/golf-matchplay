@@ -6,10 +6,20 @@ export function TeeRules({ t, back }: { t: Tournament; back: string }) {
   const hidden = (<><input type="hidden" name="back" value={back} /><input type="hidden" name="t" value={t.id} /></>);
   return (
     <>
-      <h2>Tee restrictions for this tournament</h2>
-      <p className="muted">Leave a box empty for no limit. ALL means a player must meet the age and the index limits; ANY means meeting either is enough. Gender always applies. Each player&apos;s default is the lowest-rated tee they are eligible for.</p>
+      <h2>Tees for this tournament</h2>
+      <p className="muted">Leave a box empty for no limit. ALL means a player must meet the age and the index limits; ANY means meeting either is enough. Gender always applies. A player can always use the default tee for their gender; the restrictions apply to the other tees.</p>
       <form action={saveTeeRules} className="stack panel">
         {hidden}
+        <div className="row">
+          {([['M', 'Default men’s tee'], ['F', 'Default women’s tee']] as const).map(([g, label]) => (
+            <label key={g}>{label}
+              <select name={`default${g}`} defaultValue={t.course.defaultTee?.[g] ?? ''}>
+                <option value="">Not set</option>
+                {t.course.tees.map((tee) => <option key={tee.id} value={tee.id}>{tee.name}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
         {t.course.tees.map((tee) => (
           <div className="row" key={tee.id}>
             <strong style={{ width: '10em' }}>{tee.name} <span className="muted tiny">rating {tee.rating}</span></strong>
@@ -21,7 +31,7 @@ export function TeeRules({ t, back }: { t: Tournament; back: string }) {
             <label>Max index<input className="short" type="number" step="0.1" name={`maxHcp:${tee.id}`} defaultValue={tee.maxHcp ?? ''} /></label>
           </div>
         ))}
-        <button>Save tee restrictions</button>
+        <button>Save tee settings</button>
       </form>
         <form action={refreshTees}>
           {hidden}

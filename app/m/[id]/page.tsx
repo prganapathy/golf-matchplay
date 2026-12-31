@@ -48,7 +48,8 @@ export default async function MatchPage({ params }: { params: Promise<{ id: stri
       <p className="muted">
         {p1.name} <HcpBadge verified={p1.hcp_verified} /> {p2.name} <HcpBadge verified={p2.hcp_verified} />
         <br />
-        {!b.t.settings.net ? 'Gross match: no strokes.'
+        {b.t.settings.net && !m.strokes && !sides.every((x) => x.tee) ? 'Strokes will show once both players have a tee.'
+          : !b.t.settings.net ? 'Gross match: no strokes.'
           : receiver === null ? 'Level handicaps: no strokes.'
           : `${receiver === 0 ? p1.name : p2.name} receives ${Math.abs(v.ph.p1 - v.ph.p2)} strokes (playing handicaps ${v.ph.p1} and ${v.ph.p2}).`}
       </p>
@@ -71,7 +72,7 @@ export default async function MatchPage({ params }: { params: Promise<{ id: stri
                   <MatchEntry
                     matchId={m.id} playerId={player.id} startDate={b.t.start_date} tees={b.t.course.tees}
                     who={{ dob: player.dob, gender: player.gender, handicap_index: index }}
-                    current={entry?.tee_id} admin={actor.role === 'admin'}
+                    current={entry?.tee_id} defaults={b.t.course.defaultTee} admin={actor.role === 'admin'}
                   />
                 </details>
               )}

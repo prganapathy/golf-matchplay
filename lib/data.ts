@@ -1,11 +1,11 @@
 import { notFound } from 'next/navigation';
 import { q, one, type Db } from './db';
 import * as E from './engine';
-import { eligibleTees, type Tee } from './tees';
+import { defaultTeeId, type Defaults, type Tee } from './tees';
 
 export type { Tee };
 
-export type Course = { id?: number; name: string; location: string; holes: E.Hole[]; tees: Tee[] };
+export type Course = { id?: number; name: string; location: string; holes: E.Hole[]; tees: Tee[]; defaultTee?: Defaults };
 export type Settings = {
   net: boolean;
   allowance: number;
@@ -94,9 +94,10 @@ export type Match = {
 
 export const isDone = (m: Match) => m.status === 'submitted' || m.status === 'verified';
 
-/** The default tee: the lowest rating the player is eligible for on their latest index. */
+/** The tournament's default tee for this player's gender, if the organiser has chosen one. */
 export function teeFor(t: Tournament, p: Player): Tee | null {
-  return eligibleTees(t.start_date, p, t.course.tees)[0] ?? null;
+  const id = defaultTeeId(t.course.defaultTee, p.gender);
+  return t.course.tees.find((x) => x.id === id) ?? null;
 }
 
 export function playingHcp(t: Tournament, index: number | null, tee: Tee | null | undefined): number {

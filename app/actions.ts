@@ -180,8 +180,10 @@ export async function saveTeeRules(f: FormData) {
         fail(`${tee.name}: a minimum is higher than its maximum.`);
       return { ...tee, ...rules };
     });
-    await q('update tournaments set course=$2 where id=$1', [b.t.id, JSON.stringify({ ...b.t.course, tees })]);
-    return 'Tee restrictions saved.';
+    const chosen = (k: string) => (tees.some((x) => x.id === str(f, k)) ? str(f, k) : undefined);
+    const defaultTee = { M: chosen('defaultM'), F: chosen('defaultF') };
+    await q('update tournaments set course=$2 where id=$1', [b.t.id, JSON.stringify({ ...b.t.course, tees, defaultTee })]);
+    return 'Tee settings saved.';
   });
 }
 
