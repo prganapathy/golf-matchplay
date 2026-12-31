@@ -21,6 +21,8 @@ Run `lib/upgrade-tees.sql` in Neon's SQL editor **before** uploading the new cod
 
 For per-match handicap and tee confirmation, also run `lib/upgrade-match-entries.sql` before uploading.
 
+For separate score entry by both players, also run `lib/upgrade-score-authors.sql` before uploading.
+
 ## Run it on your computer
 
 Needs Node 22+ and PostgreSQL.
@@ -49,6 +51,7 @@ Needs Node 22+ and PostgreSQL.
   player and marked unverified.
 - Each tournament names a default men's and women's tee. A player can always use their default;
   restrictions apply to the other tees.
+- Each score is saved separately. Changing what someone else entered asks for confirmation first.
 - A tee's age and index limits can require ALL or ANY. Gender always applies. Age is taken on the
   tournament start date.
 

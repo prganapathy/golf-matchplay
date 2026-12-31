@@ -1,5 +1,5 @@
 import { currentActor } from '@/lib/auth';
-import { saveHole } from '@/lib/service';
+import { saveHole, ScoreConflict } from '@/lib/service';
 import { UserError } from '@/lib/errors';
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -10,10 +10,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   try {
     const body = await req.json();
     await saveHole(Number((await params).id), actor, {
-      seq: body.seq, p1: body.p1 ?? null, p2: body.p2 ?? null, conceded: body.conceded ?? null,
+      seq: body.seq, field: body.field, value: body.value ?? null, confirm: body.confirm,
     });
     return Response.json({ ok: true });
   } catch (e) {
+    if (e instanceof ScoreConflict) return Response.json({ error: e.message, token: e.token }, { status: 409 });
     if (e instanceof UserError) return Response.json({ error: e.message }, { status: 409 });
     throw e;
   }

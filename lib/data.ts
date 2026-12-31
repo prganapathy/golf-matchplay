@@ -57,6 +57,7 @@ export type HoleRow = {
   conceded: E.Side | null;
   updated_by: string;
   updated_at: Date;
+  authors: import('./merge').Authors;
 };
 export type Entry = {
   match_id: number;

@@ -114,6 +114,13 @@ export default async function MatchPage({ params }: { params: Promise<{ id: stri
           startHole={m.start_hole}
           knockout={m.stage === 'ko'}
           editable={editable}
+          submit={editable && !isDone(m) ? (
+        <form action={submitMatch} className="panel stack">
+          {hidden}
+          <span className="muted">Submit once the match is decided and every score shows as saved. Players cannot edit after submitting.</span>
+          <ConfirmButton ask="Submit this result and lock the card?">Submit result</ConfirmButton>
+        </form>
+          ) : null}
           rows={(() => {
             // Sudden-death rows are sent ahead so the next one appears without a reload.
             const total = v.total;
@@ -128,14 +135,6 @@ export default async function MatchPage({ params }: { params: Promise<{ id: stri
             });
           })()}
         />
-      )}
-
-      {editable && !isDone(m) && (
-        <form action={submitMatch} className="panel stack">
-          {hidden}
-          <span className="muted">Submit once the match is decided and every score shows as saved. Players cannot edit after submitting.</span>
-          <ConfirmButton ask="Submit this result and lock the card?">Submit result</ConfirmButton>
-        </form>
       )}
 
       {actor.role !== 'player' && (

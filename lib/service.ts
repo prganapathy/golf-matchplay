@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { q, one, tx, type Db } from './db';
 import { fail } from './errors';
 import * as E from './engine';
+import { applyPatch, clashes, stamp, EMPTY, type Field } from './merge';
 import { problemsFor, type CourseTee, type Tee } from './tees';
 import { loadBoard, scoreMatch, isDone, lineup, type Match, type Player, type Tournament } from './data';
 import { hashPassword, newPin, type Actor } from './auth';
@@ -150,13 +151,26 @@ export function mayScore(t: Tournament, m: Match, actor: Actor): boolean {
   return t.settings.collaborative || !m.primary_scorer_id || m.primary_scorer_id === actor.id;
 }
 
-export type HoleInput = { seq: number; p1: number | null; p2: number | null; conceded: E.Side | null };
+export type HoleInput = { seq: number; field: Field; value: number | E.Side | null; confirm?: string };
+
+/** Raised when a change would alter what someone else entered and has not been confirmed. */
+export class ScoreConflict extends Error {
+  token: string;
+  constructor(message: string, token: string) {
+    super(message);
+    this.token = token;
+  }
+}
 
 export async function saveHole(matchId: number, actor: Actor, input: HoleInput, note = '') {
   const tid = await findMatch(matchId);
-  const { seq, p1, p2, conceded } = input;
-  for (const v of [p1, p2]) if (v != null && !(Number.isInteger(v) && v >= 1 && v <= 30)) fail('Scores must be from 1 to 30.');
-  if (conceded && !['p1', 'p2', 'halve'].includes(conceded)) fail('Unknown hole result.');
+  const { seq, field, value } = input;
+  if (field === 'conceded') {
+    if (value != null && !['p1', 'p2', 'halve'].includes(value as string)) fail('Unknown hole result.');
+  } else if (field === 'p1' || field === 'p2') {
+    if (value != null && !(Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 30))
+      fail('Scores must be from 1 to 30.');
+  } else fail('Please reload the page and enter the score again.');
   return locked(tid, async (db) => {
     const b = await loadBoard(tid, db);
     const m = b.matches.find((x) => x.id === matchId)!;
@@ -164,7 +178,7 @@ export async function saveHole(matchId: number, actor: Actor, input: HoleInput, 
     if (!m.p1_id || !m.p2_id) fail('Both players are not known yet.');
     if (!mayScore(b.t, m, actor)) fail('You cannot edit this card.');
     // Both players confirm handicap and tee before the first score, which then fixes the strokes.
-    if (!m.strokes && (p1 != null || p2 != null || conceded)) {
+    if (!m.strokes && value != null) {
       for (const id of [m.p1_id, m.p2_id]) {
         const player = b.byId.get(id)!;
         const { entry, tee } = lineup(b.t, m, player);
@@ -181,13 +195,35 @@ export async function saveHole(matchId: number, actor: Actor, input: HoleInput, 
     const before = m.holes.find((h) => h.seq === seq);
     const show = (h?: { p1: number | null; p2: number | null; conceded: string | null }) =>
       !h ? '' : h.conceded ? `hole to ${h.conceded}` : `${h.p1 ?? '-'} / ${h.p2 ?? '-'}`;
-    if (p1 == null && p2 == null && !conceded) {
+    const current: E.HoleEntry = before ? { p1: before.p1, p2: before.p2, conceded: before.conceded } : EMPTY;
+    // Rows saved before authors were recorded count as entered by whoever last updated them.
+    const legacy = before && { key: before.updated_by === actor.name ? `${actor.role}:${actor.id}` : '', name: before.updated_by };
+    const authors = { ...before?.authors };
+    for (const f of ['p1', 'p2', 'conceded'] as Field[]) if (current[f] != null && !authors[f]) authors[f] = legacy;
+    const me = `${actor.role}:${actor.id}`;
+    const next = applyPatch(current, { field, value });
+    const disputed = clashes(current, { field, value }, authors, me);
+    if (disputed.length && input.confirm !== stamp(current)) {
+      const fullName = (side: string) => b.byId.get(side === 'p1' ? m.p1_id! : m.p2_id!)!.name;
+      const describe = (f: Field, v: number | E.Side | null) =>
+        f === 'conceded' ? (v === 'halve' ? 'a halved hole' : `the hole to ${fullName(v as string)}`)
+        : `${v} for ${fullName(f)}`;
+      const theirs = disputed.map((f) => `${authors[f]?.name ?? 'Someone'} entered ${describe(f, current[f])}`).join(' and ');
+      const mine = value == null ? 'no score' : describe(field, value);
+      throw new ScoreConflict(`${theirs}. You entered ${mine}.`, stamp(current));
+    }
+    if (next.p1 == null && next.p2 == null && !next.conceded) {
       await q('delete from match_holes where match_id=$1 and seq=$2', [matchId, seq], db);
     } else {
+      // Ownership stays with the first scorer when someone else enters the same value.
+      for (const f of ['p1', 'p2', 'conceded'] as Field[]) {
+        if (next[f] == null) delete authors[f];
+        else if (next[f] !== current[f]) authors[f] = { key: me, name: actor.name };
+      }
       await q(
-        `insert into match_holes (match_id, seq, p1, p2, conceded, updated_by) values ($1,$2,$3,$4,$5,$6)
-         on conflict (match_id, seq) do update set p1=$3, p2=$4, conceded=$5, updated_by=$6, updated_at=now()`,
-        [matchId, seq, p1, p2, conceded, actor.name], db,
+        `insert into match_holes (match_id, seq, p1, p2, conceded, updated_by, authors) values ($1,$2,$3,$4,$5,$6,$7)
+         on conflict (match_id, seq) do update set p1=$3, p2=$4, conceded=$5, updated_by=$6, authors=$7, updated_at=now()`,
+        [matchId, seq, next.p1, next.p2, next.conceded, actor.name, JSON.stringify(authors)], db,
       );
     }
     const strokes = m.strokes ?? { p1: lineup(b.t, m, b.byId.get(m.p1_id)!).ph, p2: lineup(b.t, m, b.byId.get(m.p2_id)!).ph };
@@ -198,8 +234,10 @@ export async function saveHole(matchId: number, actor: Actor, input: HoleInput, 
     );
     await q(`update players set check_in='on_course' where id in ($1,$2) and check_in in ('not_checked_in','checked_in')
              and checked_in_at is not null`, [m.p1_id, m.p2_id], db);
-    if (actor.role !== 'player')
-      await audit(db, tid, actor, 'score_edit', { matchId, hole: seq, old: show(before), new: show(input), note });
+    if (actor.role !== 'player' || disputed.length)
+      await audit(db, tid, actor, 'score_edit', {
+        matchId, hole: seq, old: show(before), new: show(next), note: disputed.length ? 'confirmed change to another entry' : note,
+      });
 
     // A correction to a finished match must still give a finished match.
     if (isDone(m)) {

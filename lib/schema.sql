@@ -88,6 +88,7 @@ create table if not exists match_holes (
   conceded text check (conceded in ('p1','p2','halve')),
   updated_by text not null,
   updated_at timestamptz not null default now(),
+  authors jsonb not null default '{}', -- who entered each score
   primary key (match_id, seq)
 );
 create table if not exists match_entries (
