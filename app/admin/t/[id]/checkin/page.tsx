@@ -1,7 +1,6 @@
 import { loadBoard } from '@/lib/data';
 import { requireStaff } from '@/lib/auth';
 import { checkIn } from '@/app/actions';
-import { ResetPin } from '@/components/client';
 
 const LABEL: Record<string, string> = {
   not_checked_in: 'Not checked in', checked_in: 'Checked in', on_course: 'On course', no_show: 'No-show', withdrawn: 'Withdrawn',
@@ -29,14 +28,13 @@ export default async function CheckIn({ params, searchParams }: {
               {p.checked_in_at && `${p.checked_in_at.toLocaleString('en-GB', { timeZone: b.t.timezone, dateStyle: 'medium', timeStyle: 'short' })} by ${p.checked_in_by}`}
             </span>
             <div className="row">
-              {[['checked_in', 'Check in'], ['no_show', 'No-show'], ['withdrawn', 'Withdraw'], ['not_checked_in', 'Undo']].map(([status, label]) => (
+              {[['checked_in', 'Check in'], ['no_show', 'No-show'], ['not_checked_in', 'Undo']].map(([status, label]) => (
                 <form action={checkIn} key={status}>
                   <input type="hidden" name="back" value={find ? `${path}?find=${encodeURIComponent(find)}` : path} />
                   <input type="hidden" name="player" value={p.id} /><input type="hidden" name="status" value={status} />
-                  <button className={status === 'checked_in' ? 'small' : 'ghost small'} disabled={p.check_in === status}>{label}</button>
+                  <button className={status === 'checked_in' ? 'small' : 'ghost small'} disabled={p.check_in === status || p.check_in === 'withdrawn'}>{label}</button>
                 </form>
               ))}
-              <ResetPin player={p.id} />
             </div>
           </li>
         ))}

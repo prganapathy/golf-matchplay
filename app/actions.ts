@@ -257,8 +257,8 @@ export async function saveTournament(f: FormData) {
       const start = str(f, `start:${stage}`);
       const end = str(f, `end:${stage}`);
       if (!start && !end) continue;
-      if (!start || !end || end < start) fail(`Check the dates for ${stage}.`);
-      windows[stage] = { start, end };
+      if (!start || (end && end < start)) fail(`Check the dates for ${stage}.`);
+      windows[stage] = { start, end: end || start };
     }
     const scored = b.matches.some((m) => m.status !== 'open');
     const settings = scored || b.t.status === 'knockout' ? b.t.settings : readSettings(f);
@@ -334,12 +334,46 @@ export async function checkIn(f: FormData) {
   const actor = await requireStaff();
   await run(f, async () => {
     const status = str(f, 'status');
+    if (!['not_checked_in', 'checked_in', 'no_show'].includes(status)) fail('Unknown check-in status.');
     await q(
       `update players set check_in=$2,
          checked_in_at = case when $2='checked_in' then now() when $2='not_checked_in' then null else checked_in_at end,
          checked_in_by = case when $2='checked_in' then $3 when $2='not_checked_in' then null else checked_in_by end
-       where id=$1`,
+       where id=$1 and check_in <> 'withdrawn'`,
       [num(f, 'player'), status, actor.name]);
+  });
+}
+
+export async function setPlayerTee(f: FormData) {
+  const actor = await requireStaff();
+  await run(f, async () => {
+    const p = await one('select id, name, tournament_id from players where id=$1', [num(f, 'player')]);
+    if (!p) fail('Player not found.');
+    const b = await loadBoard(p.tournament_id);
+    const tee = b.t.course.tees.find((x) => x.id === str(f, 'tee'));
+    if (str(f, 'tee') && !tee) fail('Choose a tee.');
+    await q('update players set default_tee_id=$2 where id=$1', [p.id, tee?.id ?? null]);
+    await S.audit(undefined, b.t.id, actor, 'default_tee', { new: `${p.name}: ${tee?.name ?? 'tournament default'}` });
+    return `Default tee saved for ${p.name}.`;
+  });
+}
+
+export async function withdrawPlayer(f: FormData) {
+  const actor = await requireStaff();
+  await run(f, async () => {
+    const r = await S.withdrawPlayer(num(f, 'player'), actor);
+    return r.begun
+      ? `${r.name} withdrawn. ${r.awarded} match${r.awarded === 1 ? '' : 'es'} awarded as walkovers.`
+      : `${r.name} withdrawn and removed from the fixtures.`;
+  });
+}
+
+export async function reinstatePlayer(f: FormData) {
+  await requireStaff();
+  await run(f, async () => {
+    await q(`update players set check_in='not_checked_in', checked_in_at=null, checked_in_by=null where id=$1 and check_in='withdrawn'`,
+      [num(f, 'player')]);
+    return 'Player reinstated. Walkovers already awarded stay; if they have no pod, assign one and update fixtures.';
   });
 }
 

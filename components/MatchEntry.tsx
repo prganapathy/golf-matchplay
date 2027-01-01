@@ -8,7 +8,7 @@ type Props = {
   playerId: number;
   startDate: string;
   tees: Tee[];
-  who: { dob: string | null; gender: string; handicap_index: number | null };
+  who: { dob: string | null; gender: string; handicap_index: number | null; default_tee_id?: string | null };
   current?: string;
   defaults?: Defaults;
   admin: boolean;
@@ -19,7 +19,7 @@ export function MatchEntry({ matchId, playerId, startDate, tees, who, current, d
   const [picked, setPicked] = useState(current ?? '');
   // The list of tees follows the index being typed.
   const allowed = allowedTees(startDate, { ...who, handicap_index: index === '' ? null : Number(index) }, tees, defaults);
-  const standard = defaultTeeId(defaults, who.gender);
+  const standard = defaultTeeId(defaults, who.gender, who.default_tee_id);
   const shown = admin ? tees : allowed;
   const tee = shown.some((t) => t.id === picked) ? picked : (allowed.find((t) => t.id === standard)?.id ?? '');
   const override = admin && !!tee && !allowed.some((t) => t.id === tee);

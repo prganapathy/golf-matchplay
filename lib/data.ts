@@ -41,6 +41,7 @@ export type Player = {
   dob: string | null;
   contact: string;
   tee_id: string | null;
+  default_tee_id: string | null;
   tee_override_note: string;
   tee_locked_at: Date | null;
   pod_id: number | null;
@@ -95,10 +96,10 @@ export type Match = {
 
 export const isDone = (m: Match) => m.status === 'submitted' || m.status === 'verified';
 
-/** The tournament's default tee for this player's gender, if the organiser has chosen one. */
+/** The player's own default tee, or else the tournament's default for their gender. */
 export function teeFor(t: Tournament, p: Player): Tee | null {
-  const id = defaultTeeId(t.course.defaultTee, p.gender);
-  return t.course.tees.find((x) => x.id === id) ?? null;
+  const find = (id?: string | null) => t.course.tees.find((x) => x.id === id);
+  return find(p.default_tee_id) ?? find(defaultTeeId(t.course.defaultTee, p.gender)) ?? null;
 }
 
 export function playingHcp(t: Tournament, index: number | null, tee: Tee | null | undefined): number {
@@ -205,7 +206,8 @@ export async function loadBoard(tournamentId: number, db?: Db) {
       };
     });
     const rows = E.standings(members.map((p) => p.id), results, t.settings.points, t.course.holes.length, pod.tiebreak_order);
-    const complete = podMatches.length > 0 && podMatches.every(isDone);
+    // A pod left with one player after a withdrawal has no matches to wait for.
+    const complete = (podMatches.length > 0 || members.length === 1) && podMatches.every(isDone);
     return { pod, rows, complete, matches: podMatches };
   });
 

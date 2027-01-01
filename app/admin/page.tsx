@@ -6,7 +6,7 @@ import { SettingsFields } from '@/components/SettingsFields';
 
 export default async function Admin() {
   const a = await requireStaff();
-  const list = await q(`select id, name, start_date, status from tournaments order by (status='archived'), start_date desc`);
+  const list = await q(`select id, name, start_date, status from tournaments where status <> 'archived' order by start_date desc`);
   const courses = await q('select id, name from courses order by name');
   return (
     <>
@@ -16,7 +16,7 @@ export default async function Admin() {
           <li key={t.id}><Link href={`/admin/t/${t.id}`}><strong>{t.name}</strong><div className="muted">{t.start_date} · {t.status}</div></Link></li>
         ))}
       </ul>
-      {!list.length && <p className="muted">No tournaments yet.</p>}
+      {!list.length && <p className="muted">No active tournaments.</p>}
       {a.role === 'admin' && (
         <>
           <h2>New tournament</h2>

@@ -47,6 +47,7 @@ create table if not exists players (
   dob date,
   contact text not null default '',
   tee_id text,
+  default_tee_id text,             -- organiser's choice for this player, overrides the tournament default
   tee_override_note text not null default '',
   tee_locked_at timestamptz,
   pod_id int references pods(id) on delete set null,

@@ -18,7 +18,7 @@ export type Tee = CourseTee & {
   maxHcp?: number | null;
   match?: 'all' | 'any'; // how the age and handicap conditions combine
 };
-type Who = { dob: string | null; handicap_index: number | null; gender: string };
+type Who = { dob: string | null; handicap_index: number | null; gender: string; default_tee_id?: string | null };
 
 export function ageOn(date: string, dob: string) {
   return Number(date.slice(0, 4)) - Number(dob.slice(0, 4)) - (date.slice(5) < dob.slice(5) ? 1 : 0);
@@ -57,14 +57,15 @@ export function teeProblems(startDate: string, p: Who, tee: Tee): string[] {
 /** The organiser's choice of standard tee for men and for women in one tournament. */
 export type Defaults = { M?: string; F?: string };
 
-export function defaultTeeId(defaults: Defaults | undefined, gender: string): string | undefined {
+export function defaultTeeId(defaults: Defaults | undefined, gender: string, own?: string | null): string | undefined {
+  if (own) return own; // set for this player by the organiser
   const g = gender.toUpperCase();
   return g === 'M' || g === 'F' ? defaults?.[g] || undefined : undefined;
 }
 
 /** A player's default tee is always open to them; restrictions apply to the others. */
 export function problemsFor(startDate: string, p: Who, tee: Tee, defaults?: Defaults): string[] {
-  return tee.id === defaultTeeId(defaults, p.gender) ? [] : teeProblems(startDate, p, tee);
+  return tee.id === defaultTeeId(defaults, p.gender, p.default_tee_id) ? [] : teeProblems(startDate, p, tee);
 }
 
 /** Every tee the player may choose, lowest course rating first. */

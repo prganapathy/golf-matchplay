@@ -23,6 +23,8 @@ For per-match handicap and tee confirmation, also run `lib/upgrade-match-entries
 
 For separate score entry by both players, also run `lib/upgrade-score-authors.sql` before uploading.
 
+For per-player default tees, also run `lib/upgrade-player-tee.sql` before uploading.
+
 ## Run it on your computer
 
 Needs Node 22+ and PostgreSQL.
@@ -52,6 +54,9 @@ Needs Node 22+ and PostgreSQL.
 - Each tournament names a default men's and women's tee. A player can always use their default;
   restrictions apply to the other tees.
 - Each score is saved separately. Changing what someone else entered asks for confirmation first.
+- The organiser or staff can give one player a different default tee on the Players tab.
+- Withdrawing a player (Players tab): before play begins they are removed from the fixtures; afterwards
+  their unfinished matches become walkovers, completed results stand, and they cannot qualify.
 - A tee's age and index limits can require ALL or ANY. Gender always applies. Age is taken on the
   tournament start date.
 

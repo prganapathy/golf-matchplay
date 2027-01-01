@@ -8,7 +8,7 @@ import { loadBoard, scoreMatch, isDone, lineup, type Match, type Player, type To
 import { hashPassword, newPin, type Actor } from './auth';
 
 export async function audit(
-  db: Db, tournamentId: number, actor: Actor, action: string,
+  db: Db | undefined, tournamentId: number, actor: Actor, action: string,
   extra: { matchId?: number; hole?: number; old?: string; new?: string; note?: string } = {},
 ) {
   await q(
@@ -126,6 +126,7 @@ export async function makeFixtures(tournamentId: number) {
       if (ids.length <= b.t.settings.advance) fail(`${pod.name} has no one to eliminate: add players or lower the advancement rule.`);
       for (const f of E.roundRobin(ids, b.t.settings.legs)) {
         if (existing.get(key(pod.id, f.p1, f.p2))?.shift()) continue;
+        if ([f.p1, f.p2].some((id) => b.byId.get(id)!.check_in === 'withdrawn')) continue;
         await q(
           `insert into matches (tournament_id, stage, pod_id, round, p1_id, p2_id) values ($1,'pod',$2,$3,$4,$5)`,
           [tournamentId, pod.id, f.round, f.p1, f.p2], db,
@@ -260,16 +261,35 @@ async function setResult(
 
 async function propagate(db: Db, t: Tournament) {
   const all = await q<Match>(`select * from matches where tournament_id=$1 and stage='ko' order by round, slot`, [t.id], db);
+  const out = new Set(
+    (await q<{ id: number }>(`select id from players where tournament_id=$1 and check_in='withdrawn'`, [t.id], db)).map((p) => p.id),
+  );
   const rounds = Math.max(...all.filter((m) => !m.is_third_place).map((m) => m.round));
   const at = (round: number, slot: number, third = false) =>
     all.find((m) => m.round === round && m.slot === slot && m.is_third_place === third);
+  const involvesWithdrawn = (m: Match) => out.has(m.p1_id!) || out.has(m.p2_id!);
+  /** A knockout match against someone who has withdrawn is awarded as soon as both names are known. */
+  const settle = async (m: Match) => {
+    if (isDone(m) || !m.p1_id || !m.p2_id || !involvesWithdrawn(m)) return;
+    Object.assign(m, { status: 'verified', result_type: 'walkover', winner_id: out.has(m.p1_id) ? m.p2_id : m.p1_id });
+    await q(`update matches set status='verified', result_type='walkover', result_text='Walkover', winner_id=$2 where id=$1`,
+      [m.id, m.winner_id], db);
+  };
   const put = async (target: Match | undefined, side: 'p1_id' | 'p2_id', id: number | null) => {
     if (!target || target[side] === id) return;
-    if (target.status !== 'open') fail('The next knockout match has already started, so this winner cannot change. Clear that match first.');
+    if (target.status !== 'open') {
+      // An automatic walkover can be undone; a played match cannot.
+      const played = await one('select 1 from match_holes where match_id=$1 limit 1', [target.id], db);
+      if (played || target.result_type !== 'walkover' || !involvesWithdrawn(target))
+        fail('The next knockout match has already started, so this winner cannot change. Clear that match first.');
+      Object.assign(target, { status: 'open', result_type: 'played', winner_id: null });
+      await q(`update matches set status='open', result_type='played', result_text='', winner_id=null where id=$1`, [target.id], db);
+    }
     target[side] = id;
     await q(`update matches set ${side}=$2, strokes=null, primary_scorer_id=null where id=$1`, [target.id, id], db);
   };
   for (const m of all.filter((x) => !x.is_third_place)) {
+    await settle(m);
     const done = isDone(m);
     const bye = m.round === 1 && (!m.p1_id || !m.p2_id);
     const winner = bye ? (m.p1_id ?? m.p2_id) : done ? m.winner_id : null;
@@ -283,6 +303,51 @@ async function propagate(db: Db, t: Tournament) {
       await put(at(rounds, 1, true), m.slot % 2 ? 'p2_id' : 'p1_id', loser);
     }
   }
+  const third = at(rounds, 1, true);
+  if (third) await settle(third);
+}
+
+// ---------- withdrawals ----------
+
+/** Has play begun, as far as withdrawing this player is concerned? */
+export function hasBegun(matches: Match[], playerId: number) {
+  return matches.some((m) => isDone(m) && m.p1_id && m.p2_id) ||
+    matches.some((m) => (m.p1_id === playerId || m.p2_id === playerId) && m.holes.length > 0);
+}
+
+/**
+ * Before play begins the player is simply taken out of the fixtures. Afterwards their unfinished
+ * matches are awarded to the opponents; results already completed stand.
+ */
+export async function withdrawPlayer(playerId: number, actor: Actor) {
+  if (actor.role === 'player') fail('Not allowed.');
+  const row = await one<{ tournament_id: number }>('select tournament_id from players where id=$1', [playerId]);
+  if (!row) fail('Player not found.');
+  const tid = row.tournament_id;
+  return locked(tid, async (db) => {
+    const b = await loadBoard(tid, db);
+    if (b.t.status === 'completed' || b.t.status === 'archived') fail('The tournament is closed.');
+    const player = b.byId.get(playerId)!;
+    const mine = b.matches.filter((m) => (m.p1_id === playerId || m.p2_id === playerId) && !isDone(m));
+    const begun = hasBegun(b.matches, playerId);
+    await q(`update players set check_in='withdrawn' where id=$1`, [playerId], db);
+    let awarded = 0;
+    if (!begun) {
+      await q(`delete from matches where tournament_id=$1 and stage='pod' and (p1_id=$2 or p2_id=$2)`, [tid, playerId], db);
+      await q('update players set pod_id=null where id=$1', [playerId], db);
+      await q('update tournaments set draw=null where id=$1', [tid], db);
+    } else {
+      for (const m of mine) {
+        if (!m.p1_id || !m.p2_id) continue; // awarded later, when the opponent is known
+        const winner = m.p1_id === playerId ? m.p2_id : m.p1_id;
+        await setResult(db, b.t, m, winner, 'Walkover', 'walkover', 'verified');
+        await audit(db, tid, actor, 'walkover', { matchId: m.id, new: b.byId.get(winner)!.name, note: `${player.name} withdrew` });
+        awarded++;
+      }
+    }
+    await audit(db, tid, actor, 'withdraw', { new: player.name });
+    return { name: player.name, begun, awarded };
+  });
 }
 
 export async function submitMatch(matchId: number, actor: Actor) {
@@ -363,12 +428,16 @@ export async function qualifiers(tournamentId: number, db?: Db) {
   const out: E.Qualifier[] = [];
   b.tables.forEach((table, i) => {
     const n = b.t.settings.advance;
+    // Players who have withdrawn cannot qualify; the next player moves up.
+    const active = table.rows.filter((r) => b.byId.get(r.id)!.check_in !== 'withdrawn');
+    const through = active.slice(0, n);
+    const level = (x: E.Standing, y: E.Standing) => x.tied && x.rank === y.rank;
     if (!table.complete) blockers.push(`${table.pod.name} still has unfinished matches.`);
-    else if (table.rows.some((r) => r.tied && r.rank <= n && r.rank + table.rows.filter((x) => x.rank === r.rank).length - 1 > n))
+    else if (active[n] && level(active[n], active[n - 1]))
       blockers.push(`${table.pod.name} has a tie across the qualification line. Set the playoff order.`);
-    else if (table.rows.some((r) => r.tied && r.rank <= n))
+    else if (through.some((r) => active.some((x) => x.id !== r.id && level(r, x))))
       blockers.push(`${table.pod.name} has tied qualifiers. Set the playoff order to fix their seeding.`);
-    for (const [pos, r] of table.rows.slice(0, n).entries())
+    for (const [pos, r] of through.entries())
       out.push({ id: r.id, pod: i, position: pos + 1, ppm: r.points / (r.played || 1), mpm: r.margin / (r.played || 1) });
   });
   const unverified = b.matches.filter((m) => m.stage === 'pod' && m.status === 'submitted').length;
@@ -487,6 +556,8 @@ export async function refreshTees(tournamentId: number) {
       };
     });
     await q('update tournaments set course=$2 where id=$1', [tournamentId, JSON.stringify({ ...b.t.course, id: c.id, tees })], db);
+    await q('update players set default_tee_id=null where tournament_id=$1 and not (default_tee_id = any($2))',
+      [tournamentId, tees.map((x) => x.id)], db);
     // Unplayed matches that chose a removed tee must be confirmed again.
     await q(
       `delete from match_entries e using matches m where m.id=e.match_id and m.tournament_id=$1

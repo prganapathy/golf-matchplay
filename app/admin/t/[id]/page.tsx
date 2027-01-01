@@ -2,6 +2,7 @@ import { headers } from 'next/headers';
 import { requireStaff } from '@/lib/auth';
 import { loadBoard } from '@/lib/data';
 import { allowedTees } from '@/lib/tees';
+import { DateRange } from '@/components/DateRange';
 import { TeeRules } from '@/components/TeeRules';
 import { saveTournament, archiveTournament } from '@/app/actions';
 import { SettingsFields } from '@/components/SettingsFields';
@@ -52,8 +53,7 @@ export default async function Overview({ params }: { params: Promise<{ id: strin
               <div className="row" key={s}>
                 <input type="hidden" name="stage" value={s} />
                 <strong style={{ width: '9em' }}>{s}</strong>
-                <label>From<input type="date" name={`start:${s}`} defaultValue={b.t.stage_windows[s]?.start} /></label>
-                <label>To<input type="date" name={`end:${s}`} defaultValue={b.t.stage_windows[s]?.end} /></label>
+                <DateRange stage={s} start={b.t.stage_windows[s]?.start} end={b.t.stage_windows[s]?.end} />
               </div>
             ))}
             <button>Save</button>

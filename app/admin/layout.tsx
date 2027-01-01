@@ -11,6 +11,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       <header className="top">
         <nav className="tabs">
           <Link href="/admin">Tournaments</Link>
+          <Link href="/admin/archived">Archived</Link>
           {a.role === 'admin' && <Link href="/admin/courses">Courses</Link>}
           {a.role === 'admin' && <Link href="/admin/staff">Staff</Link>}
         </nav>

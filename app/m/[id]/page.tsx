@@ -71,7 +71,7 @@ export default async function MatchPage({ params }: { params: Promise<{ id: stri
                   <summary>{entry ? 'Change' : 'Confirm'} for {player.name}</summary>
                   <MatchEntry
                     matchId={m.id} playerId={player.id} startDate={b.t.start_date} tees={b.t.course.tees}
-                    who={{ dob: player.dob, gender: player.gender, handicap_index: index }}
+                    who={{ dob: player.dob, gender: player.gender, handicap_index: index, default_tee_id: player.default_tee_id }}
                     current={entry?.tee_id} defaults={b.t.course.defaultTee} admin={actor.role === 'admin'}
                   />
                 </details>

@@ -70,7 +70,9 @@ export function PodTables({ b }: { b: Board }) {
               <thead><tr><th>#</th><th>Player</th><th>P</th><th>W</th><th>H</th><th>L</th><th>Pts</th><th>Holes</th><th>Status</th></tr></thead>
               <tbody>
                 {rows.map((r) => {
-                  const through = r.rank <= b.t.settings.advance;
+                  const withdrawn = b.byId.get(r.id)?.check_in === 'withdrawn';
+                  const place = rows.filter((x) => b.byId.get(x.id)?.check_in !== 'withdrawn').findIndex((x) => x.id === r.id);
+                  const through = place >= 0 && place < b.t.settings.advance;
                   return (
                     <tr key={r.id} className={through ? 'through' : ''}>
                       <td>{r.tied ? 'T' : ''}{r.rank}</td>
@@ -78,7 +80,7 @@ export function PodTables({ b }: { b: Board }) {
                       <td>{r.played}</td><td>{r.won}</td><td>{r.halved}</td><td>{r.lost}</td><td><strong>{r.points}</strong></td>
                       <td>{r.margin > 0 ? '+' : ''}{r.margin}</td>
                       <td>
-                        {r.played === 0 ? '' : complete ? (through ? (r.tied ? 'Playoff' : 'Qualified') : 'Out') : through ? 'In a qualifying place' : ''}
+                        {withdrawn ? 'Withdrawn' : r.played === 0 ? '' : complete ? (through ? (r.tied ? 'Playoff' : 'Qualified') : 'Out') : through ? 'In a qualifying place' : ''}
                       </td>
                     </tr>
                   );

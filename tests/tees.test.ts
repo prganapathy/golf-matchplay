@@ -52,3 +52,9 @@ test('the default tee comes from the tournament choice for that gender', () => {
 test('a default tee stays open even if the restrictions would exclude the player', () => {
   assert.deepEqual(ids(man, { M: 'gold' }), ['gold', 'white', 'blue']);
 });
+
+test('a player’s own default overrides the tournament default and stays open to them', () => {
+  const p = { ...man, default_tee_id: 'red' };
+  assert.equal(defaultTeeId({ M: 'blue' }, 'M', 'red'), 'red');
+  assert.deepEqual(allowedTees('2027-01-15', p, tees, { M: 'blue' }).map((t) => t.id), ['red', 'white', 'blue']);
+});
